@@ -1,14 +1,20 @@
 package fs
 
 import (
-	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
+
+	"github.com/wfrs-dev/got/internal/tui"
 )
+
+var home = UserHomeDir()
 
 func Touch(name string) error {
 	if _, err := os.Stat(name); os.IsNotExist(err) {
@@ -37,7 +43,7 @@ func UserHomeDir() string {
 	return os.Getenv("HOME")
 }
 
-func UserAppDir() (string, error) {
+func UserAppDir() string {
 	var baseDir string
 	switch runtime.GOOS {
 	case "windows":
@@ -52,16 +58,16 @@ func UserAppDir() (string, error) {
 	}
 
 	if baseDir == "" {
-		return "", errors.New("user data directory not found")
+		return ""
 	}
 
 	dir := filepath.Join(baseDir, "uchi")
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", err
+		return ""
 	}
 
-	return dir, nil
+	return dir
 }
 
 func Exists(path string, checkDir ...bool) (bool, error) {
@@ -105,4 +111,76 @@ func Editor(path string) error {
 	cmd.Stderr = os.Stderr
 
 	return cmd.Run()
+}
+
+func Copy(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("error to read source `%q`: %w", src, err)
+	}
+
+	if info.IsDir() {
+		return copyDir(src, dst, info.Mode())
+	}
+	return copyFile(src, dst, info.Mode())
+}
+
+func copyDir(src, dst string, mode fs.FileMode) error {
+	if err := os.MkdirAll(dst, mode.Perm()); err != nil {
+		return fmt.Errorf("error creating destination directory `%q`: %w", dst, err)
+	}
+
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		relPath, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		targetPath := filepath.Join(dst, relPath)
+
+		if d.IsDir() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(targetPath, info.Mode().Perm())
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return copyFile(path, targetPath, info.Mode())
+	})
+}
+
+func copyFile(src, dst string, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("error creating directory for `%q``: %w", dst, err)
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("error opening source file `%q`: %w", src, err)
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+	if err != nil {
+		return fmt.Errorf("error creating destination file `%q`: %w", dst, err)
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return fmt.Errorf("error copying content from `%q` to `%q`: %w", src, dst, err)
+	}
+
+	fmt.Println(
+		tui.Colorize("<blue> \uF0C5 %s \uF061 %s</>", strings.TrimPrefix(home, src), strings.TrimPrefix(home, dst)),
+	)
+
+	return out.Close()
 }
