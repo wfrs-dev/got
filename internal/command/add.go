@@ -17,7 +17,7 @@ type AddCommand struct {
 
 func (c *AddCommand) Setup() *flaggy.Subcommand {
 	c.Subcommand = flaggy.NewSubcommand("add")
-	c.Description = "Copy a file or directory to include it in the dotfiles repository"
+	c.Description = "Add a file to the dotfiles repository, if the directory does not exist, it will be created"
 
 	c.AddPositionalValue(
 		&c.path,
@@ -39,9 +39,9 @@ func (c AddCommand) Execute() error {
 		return errors.New("filename cannot be empty")
 	}
 
-	appDir, err := fs.UserAppDir()
-	if err != nil {
-		return fmt.Errorf("can't add `%s`: %w", c.path, err)
+	appDir := fs.UserAppDir()
+	if appDir == "" {
+		return fmt.Errorf("can't add `%s`: AppDir is empty", c.path)
 	}
 
 	dest := filepath.Join(appDir, c.path)

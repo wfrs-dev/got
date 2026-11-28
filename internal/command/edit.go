@@ -27,15 +27,15 @@ type EditCommand struct {
 
 func (c *EditCommand) Setup() *flaggy.Subcommand {
 	c.Subcommand = flaggy.NewSubcommand("edit")
-	c.Description = "Edit the file stored in the got repository"
+	c.Description = "Edit the file stored in the dotfiles repository"
 
 	return c.Subcommand
 }
 
 func (c EditCommand) Execute() error {
-	appDir, err := fs.UserAppDir()
-	if err != nil {
-		return fmt.Errorf("can't find User app dir: %w", err)
+	appDir := fs.UserAppDir()
+	if appDir == "" {
+		return fmt.Errorf("can't find User app dir: AppDir is empty")
 	}
 
 	path, err := selectFile(appDir)
