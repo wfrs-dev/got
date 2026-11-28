@@ -1,15 +1,18 @@
 package fs
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wfrs-dev/got/internal/tui"
 )
@@ -183,4 +186,18 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	)
 
 	return out.Close()
+}
+
+func IsPlainText(sample []byte) bool {
+	if len(sample) == 0 {
+		return true
+	}
+	if bytes.IndexByte(sample, 0x00) != -1 {
+		return false
+	}
+	if !utf8.Valid(sample) {
+		return false
+	}
+	mimeType := http.DetectContentType(sample)
+	return strings.HasPrefix(mimeType, "text/") || mimeType == "application/octet-stream"
 }

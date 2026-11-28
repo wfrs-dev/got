@@ -1,7 +1,7 @@
 package command
 
 import (
-	"bytes"
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -113,7 +113,7 @@ func buildPreview(path string, width, height int) string {
 	}
 	sample := buf[:n]
 
-	if !isPlainText(sample) {
+	if !fs.IsPlainText(sample) {
 		mimeType := http.DetectContentType(sample)
 		return fmt.Sprintf("[`%s` is not plain text]\nPath: %s", mimeType, path)
 	}
@@ -134,16 +134,85 @@ func buildPreview(path string, width, height int) string {
 	return content
 }
 
-func isPlainText(sample []byte) bool {
-	if len(sample) == 0 {
-		return true
-	}
-	if bytes.IndexByte(sample, 0x00) != -1 {
+
+package main
+
+import (
+	"io"
+	"os"
+	"unicode/utf8"
+)
+
+func isTextFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	if !utf8.Valid(sample) {
+
+	file, err := os.Open(path)
+	if err != nil {
 		return false
 	}
-	mimeType := http.DetectContentType(sample)
-	return strings.HasPrefix(mimeType, "text/") || mimeType == "application/octet-stream"
+	defer file.Close()
+
+	return isTextReader(file)
+}
+
+func isTextReader(r io.Reader) bool {
+	buf := make([]byte, 4096)
+	pending := make([]byte, 0, utf8.UTFMax)
+
+	for {
+		n, err := r.Read(buf)
+
+		if n > 0 {
+			chunk := append(pending, buf[:n]...)
+
+			if containsNullByte(chunk) {
+				return false
+			}
+
+			if !utf8.FullRune(chunk) {
+				pending = append(pending[:0], chunk...)
+			} else {
+				valid := utf8.Valid(chunk)
+				if !valid {
+					i := len(chunk) - 1
+
+					for i >= 0 && chunk[i]&0xC0 == 0x80 {
+						i--
+					}
+
+					if i < 0 {
+						return false
+					}
+
+					pending = append(pending[:0], chunk[i:]...)
+
+					if !utf8.Valid(chunk[:i]) {
+						return false
+					}
+				} else {
+					pending = pending[:0]
+				}
+			}
+		}
+
+		if err == io.EOF {
+			return len(pending) == 0
+		}
+
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func containsNullByte(data []byte) bool {
+	for _, b := range data {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
 }
