@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
@@ -57,6 +58,17 @@ func (c CopyCommand) Execute() error {
 	}
 	if inRepo && !c.force {
 		return fmt.Errorf("the `%s` route already exists in the repository, use --force to overwrite it", c.path)
+	}
+
+	// Replacing the destination has to break any hard link to it: a hard link
+	// shares its inode with a file outside the repository, so truncating it in
+	// place would write the home file's bytes into that outside file.
+	if c.force {
+		if info, err := os.Lstat(repoPath); err == nil && !info.IsDir() {
+			if err := os.Remove(repoPath); err != nil {
+				return fmt.Errorf("can't replace `%s`: %w", c.path, err)
+			}
+		}
 	}
 
 	return fs.Copy(homePath, repoPath)

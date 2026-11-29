@@ -115,3 +115,42 @@ func TestCopyRejectsEscapePath(t *testing.T) {
 		t.Errorf("CopyCommand.Execute created %q outside the repository", outside)
 	}
 }
+
+func TestCopyForceBreaksHardLinkInsteadOfWritingOutside(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, home, ".gitconfig", "[user]\n\tname = from-home\n")
+
+	outside := filepath.Join(t.TempDir(), "outside.conf")
+	if err := os.WriteFile(outside, []byte("OUTSIDE\n"), 0o644); err != nil {
+		t.Fatalf("seeding outside file: %v", err)
+	}
+
+	repoFile := filepath.Join(appDir, ".gitconfig")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatalf("creating repository: %v", err)
+	}
+	if err := os.Link(outside, repoFile); err != nil {
+		t.Skipf("hard links are not available: %v", err)
+	}
+
+	cmd := CopyCommand{path: ".gitconfig", force: true}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("CopyCommand.Execute(force, hard link) returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatalf("reading outside file: %v", err)
+	}
+	if want := "OUTSIDE\n"; string(got) != want {
+		t.Errorf("outside file = %q, want it untouched as %q", string(got), want)
+	}
+
+	repoBytes, err := os.ReadFile(repoFile)
+	if err != nil {
+		t.Fatalf("reading repository file: %v", err)
+	}
+	if want := "[user]\n\tname = from-home\n"; string(repoBytes) != want {
+		t.Errorf("repository file = %q, want %q", string(repoBytes), want)
+	}
+}
