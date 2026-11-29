@@ -181,3 +181,28 @@ func TestRenderAllowsALiteralPlaceholderInAPlainFile(t *testing.T) {
 		t.Errorf("rendered content = %q, want %q", string(got), content)
 	}
 }
+
+func TestRenderDoesNotWidenAnExistingDestinationMode(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeRepoFile(t, appDir, ".config/app/settings.conf", "theme = dark\n", 0o644)
+
+	private := filepath.Join(home, ".config", "app", "settings.conf")
+	if err := os.MkdirAll(filepath.Dir(private), 0o700); err != nil {
+		t.Fatalf("creating private directory: %v", err)
+	}
+	if err := os.WriteFile(private, []byte("theme = dark\n"), 0o600); err != nil {
+		t.Fatalf("seeding private file: %v", err)
+	}
+
+	if err := Render(".config/app/settings.conf", nil); err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+
+	info, err := os.Stat(private)
+	if err != nil {
+		t.Fatalf("stating private file: %v", err)
+	}
+	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("existing destination mode = %v, want it left at %v", got, want)
+	}
+}
