@@ -1,0 +1,255 @@
+package command
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// captureStdout runs fn while collecting everything written to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("creating stdout pipe: %v", err)
+	}
+
+	saved := os.Stdout
+	os.Stdout = writer
+
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(reader)
+		done <- string(data)
+	}()
+
+	fn()
+
+	os.Stdout = saved
+	if err := writer.Close(); err != nil {
+		t.Fatalf("closing stdout pipe: %v", err)
+	}
+
+	return <-done
+}
+
+func TestApplyRendersTextFileIntoHomeMirror(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+	if err != nil {
+		t.Fatalf("reading applied file: %v", err)
+	}
+	if want := "export EDITOR=nvim\n"; string(got) != want {
+		t.Errorf("applied content = %q, want %q", string(got), want)
+	}
+}
+
+func TestApplyCreatesMissingParentDirectoryInHome(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".config/nvim/init.lua", "-- nvim\n")
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".config", "nvim", "init.lua")); err != nil {
+		t.Errorf("applied file was not created through the missing parent directory: %v", err)
+	}
+}
+
+func TestApplyCopiesBinaryFileVerbatim(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "binary\x00payload"
+	writeHomeFile(t, appDir, "bin/tool", content)
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, "bin", "tool"))
+	if err != nil {
+		t.Fatalf("reading applied binary: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("applied binary = %q, want %q byte for byte", string(got), content)
+	}
+}
+
+func TestApplyDryRunWritesNothingAndReportsThePlan(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, "bin/tool", "binary\x00payload")
+
+	cmd := ApplyCommand{dryRun: true}
+	out := captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Errorf("ApplyCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	for _, rel := range []string{".bashrc", "bin/tool"} {
+		if _, err := os.Stat(filepath.Join(home, rel)); !os.IsNotExist(err) {
+			t.Errorf("dry run created %q in the home directory", rel)
+		}
+	}
+
+	for _, want := range []string{
+		"[dry-run] would render " + filepath.Join(home, ".bashrc"),
+		"[dry-run] would copy " + filepath.Join(home, "bin", "tool"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run output = %q, want it to contain %q", out, want)
+		}
+	}
+}
+
+func TestApplyReportsBrokenTemplateInsteadOfPanicking(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".gitconfig", "{{ if }}\n")
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("ApplyCommand.Execute(broken template) = nil, want an error")
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
+		t.Error("a file was written to the home directory for a broken template")
+	}
+}
+
+func TestApplyReportsNothingToDoOnEmptyRepository(t *testing.T) {
+	sandbox(t)
+
+	cmd := ApplyCommand{}
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(empty repository) = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "nothing to do") {
+		t.Errorf("error = %q, want it to say there is nothing to do", err)
+	}
+}
+
+func TestApplyDoesNotOverwriteHomeWithPlaceholderForMissingData(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".gitconfig", "email = {{.Email}}\n")
+	writeHomeFile(t, home, ".gitconfig", "email = real@example.com\n")
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("ApplyCommand.Execute(template needing absent data) = nil, want an error")
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".gitconfig"))
+	if err != nil {
+		t.Fatalf("reading home file: %v", err)
+	}
+	if want := "email = real@example.com\n"; string(got) != want {
+		t.Errorf("home config = %q, want it left intact as %q", string(got), want)
+	}
+}
+
+func TestApplyDoesNotMirrorTheRepositoryVCSMetadata(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".git/config", "[core]\n\trepositoryformatversion = 0\n")
+
+	cmd := ApplyCommand{}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".git", "config")); !os.IsNotExist(err) {
+		t.Error("apply wrote the repository's own .git directory into the home directory")
+	}
+}
+
+// Covers the over-reach gap: only the repository root .git is skipped, so a
+// nested .git directory is still deployed.
+func TestApplyDeploysNestedGitDirectory(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".git/config", "[core]\n\trepositoryformatversion = 0\n")
+	writeHomeFile(t, appDir, ".config/foo/.git/x", "nested\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".git")); !os.IsNotExist(err) {
+		t.Error("apply wrote the repository root .git into the home directory")
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".config", "foo", ".git", "x"))
+	if err != nil {
+		t.Fatalf("nested .git file was not deployed: %v", err)
+	}
+	if want := "nested\n"; string(got) != want {
+		t.Errorf("nested .git file = %q, want %q", string(got), want)
+	}
+}
+
+// Covers a repository that is a linked worktree or a submodule, where .git is a
+// file instead of a directory.
+func TestApplySkipsRepositoryDotGitFile(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".git", "gitdir: /somewhere/else\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".git")); !os.IsNotExist(err) {
+		t.Error("apply mirrored the repository's .git file into the home directory")
+	}
+}
+
+func TestApplyCannotWriteOutsideHomeThroughSymlinkedParent(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".config/nvim/init.lua", "-- nvim\n")
+
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err == nil {
+		t.Fatal("ApplyCommand.Execute(symlinked home parent) = nil, want an error")
+	}
+
+	if _, err := os.Stat(filepath.Join(outside, "nvim", "init.lua")); err == nil {
+		t.Error("apply wrote outside the home directory through the symbolic link")
+	}
+}
+
+func TestAddCannotWriteOutsideRepositoryThroughSymlinkedParent(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(appDir, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if err := (AddCommand{path: ".config/newfile"}).Execute(); err == nil {
+		t.Fatal("AddCommand.Execute(symlinked repository parent) = nil, want an error")
+	}
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("reading the link target: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("add wrote %d entries outside the repository", len(entries))
+	}
+}

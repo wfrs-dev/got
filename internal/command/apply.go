@@ -7,17 +7,18 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"sort"
 	"unicode/utf8"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
+	"github.com/wfrs-dev/got/internal/paths"
 	"github.com/wfrs-dev/got/internal/template"
 )
 
 type ApplyCommand struct {
 	*flaggy.Subcommand
-	path string
+	dryRun bool
 }
 
 func (c *ApplyCommand) Setup() *flaggy.Subcommand {
@@ -27,13 +28,7 @@ func (c *ApplyCommand) Setup() *flaggy.Subcommand {
 		fs.UserHomeDir(),
 	)
 
-	c.AddPositionalValue(
-		&c.path,
-		"path",
-		1,
-		true,
-		fmt.Sprintf("path to file/directory to add, relative to `%s`", fs.UserHomeDir()),
-	)
+	c.Bool(&c.dryRun, "n", "dry-run", "Print the files that would be written without touching the home directory")
 
 	return c.Subcommand
 }
@@ -43,17 +38,12 @@ func (c ApplyCommand) IsUsed() bool {
 }
 
 func (c ApplyCommand) Execute() error {
-	if c.path == "" {
-		return errors.New("filename cannot be empty")
-	}
-
 	appDir := fs.UserAppDir()
 	if appDir == "" {
-		return fmt.Errorf("can't add `%s`: AppDir is empty", c.path)
+		return errors.New("app directory not found")
 	}
 
-	var files []string
-	var copies []string
+	var rels []string
 	err := filepath.WalkDir(appDir, func(path string, d iofs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if errors.Is(walkErr, iofs.ErrPermission) {
@@ -61,36 +51,84 @@ func (c ApplyCommand) Execute() error {
 			}
 			return walkErr
 		}
-		if !d.IsDir() {
-			if isTextFile(path) {
-				files = append(files, filepath.Clean(path))
-			} else {
-				copies = append(copies, filepath.Clean(path))
+		// The repository's own version control metadata is not a dotfile to
+		// deploy: mirroring it would overwrite $HOME/.git. A linked worktree or a
+		// submodule keeps a `.git` file here instead of a directory.
+		if path == filepath.Join(appDir, ".git") {
+			if d.IsDir() {
+				return filepath.SkipDir
 			}
+			return nil
 		}
+		if d.IsDir() {
+			return nil
+		}
+
+		rel, err := paths.FromAbs(appDir, path)
+		if err != nil {
+			return err
+		}
+		rels = append(rels, rel)
+
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("error walking %q: %w", appDir, err)
 	}
 
-	if len(files) == 0 && len(copies) == 0 {
+	if len(rels) == 0 {
 		return errors.New("nothing to do")
 	}
 
-	var data any
-	for _, file := range files {
-		if err := template.Render(file, data); err != nil {
-			return fmt.Errorf("can't render file '%s': %w", file, err)
+	sort.Strings(rels)
+
+	for _, rel := range rels {
+		kind, err := applyFile(rel, c.dryRun)
+		if err != nil {
+			return err
 		}
-	}
-	for _, file := range copies {
-		if err := fs.Copy(file, filepath.Join(fs.UserHomeDir(), strings.TrimPrefix(file, appDir))); err != nil {
-			return fmt.Errorf("can't copy file '%s': %w", file, err)
+		if c.dryRun {
+			fmt.Printf("[dry-run] would %s %s\n", kind, filepath.Join(fs.UserHomeDir(), rel))
 		}
 	}
 
 	return nil
+}
+
+// applyFile writes the repository file stored at the given repository-relative
+// path to the mirrored path inside the home directory. Text files are rendered
+// as templates, everything else is copied verbatim. It reports which operation
+// it performed so a dry run can describe it, and performs nothing when dryRun is
+// set.
+func applyFile(rel string, dryRun bool) (kind string, err error) {
+	repoPath, homePath, err := paths.Resolve(rel)
+	if err != nil {
+		return "", err
+	}
+
+	info, err := os.Stat(repoPath)
+	if err != nil {
+		return "", fmt.Errorf("can't read `%s`: %w", rel, err)
+	}
+
+	if info.Mode().IsRegular() && isTextFile(repoPath) {
+		if dryRun {
+			return "render", nil
+		}
+		if err := template.Render(rel, nil); err != nil {
+			return "", fmt.Errorf("can't render file `%s`: %w", rel, err)
+		}
+		return "render", nil
+	}
+
+	if dryRun {
+		return "copy", nil
+	}
+	if err := fs.Copy(repoPath, homePath); err != nil {
+		return "", fmt.Errorf("can't copy file `%s`: %w", rel, err)
+	}
+
+	return "copy", nil
 }
 
 func isTextFile(path string) bool {
