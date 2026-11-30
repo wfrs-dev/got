@@ -36,10 +36,18 @@ func (c AddCommand) IsUsed() bool {
 
 func (c AddCommand) Execute() error {
 	// The repository mirrors the home directory, so the source side of the
-	// resolution is the file this command creates.
-	src, _, err := paths.ResolveInput(c.path)
+	// resolution is the file this command creates. Only that side is resolved:
+	// add never touches the home directory, so a home layout whose parents
+	// resolve elsewhere must not reject the path.
+	src, err := paths.ResolveRepoInput(c.path)
 	if err != nil {
 		return fmt.Errorf("can't add `%s`: %w", c.path, err)
+	}
+
+	// The repository's own `.git` is not a dotfile: creating a file there would
+	// leave the repository carrying state it never tracks.
+	if paths.IsRepoMetadata(src) {
+		return fmt.Errorf("can't add `%s`: %w", c.path, paths.ErrRepoMetadata)
 	}
 
 	exists, err := fs.Exists(src)

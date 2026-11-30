@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/template"
 
 	"github.com/wfrs-dev/got/internal/paths"
@@ -32,7 +33,21 @@ func Render(rel string, data any) error {
 		return fmt.Errorf("can't read template `%s`: %w", rel, err)
 	}
 
-	tmpl, err := template.New(filepath.Base(rel)).Parse(string(source))
+	// A template asking for data that is not available renders as "<no value>".
+	// Writing that into the home directory would silently replace a working
+	// config, so it is treated as a failure instead. Literal occurrences in the
+	// source are ordinary text, not unresolved data: they are swapped for a
+	// sentinel before parsing and restored after execution. Only a placeholder
+	// produced by execution marks a failure, and a literal that a branch never
+	// emits cannot hide one.
+	const (
+		placeholder = "<no value>"
+		sentinel    = "\x00got-literal-no-value\x00"
+	)
+
+	masked := strings.ReplaceAll(string(source), placeholder, sentinel)
+
+	tmpl, err := template.New(filepath.Base(rel)).Parse(masked)
 	if err != nil {
 		return fmt.Errorf("can't parse template `%s`: %w", rel, err)
 	}
@@ -42,14 +57,11 @@ func Render(rel string, data any) error {
 		return fmt.Errorf("can't render template `%s`: %w", rel, err)
 	}
 
-	// A template asking for data that is not available renders as "<no value>".
-	// Writing that into the home directory would silently replace a working
-	// config, so it is treated as a failure instead. A plain file that already
-	// contains the literal text is left alone.
-	placeholder := []byte("<no value>")
-	if bytes.Contains(buf.Bytes(), placeholder) && !bytes.Contains(source, placeholder) {
+	if bytes.Contains(buf.Bytes(), []byte(placeholder)) {
 		return fmt.Errorf("template `%s` needs data that is not available", rel)
 	}
+
+	out := bytes.ReplaceAll(buf.Bytes(), []byte(sentinel), []byte(placeholder))
 
 	if err := os.MkdirAll(filepath.Dir(homePath), 0o755); err != nil {
 		return fmt.Errorf("can't create directory for `%s`: %w", homePath, err)
@@ -59,7 +71,7 @@ func Render(rel string, data any) error {
 	// destination keeps the mode it already has: adopting the repository's bits
 	// would widen a file that was already in place, turning a private 0600 config
 	// into a 0644 one.
-	if err := os.WriteFile(homePath, buf.Bytes(), info.Mode().Perm()); err != nil {
+	if err := os.WriteFile(homePath, out, info.Mode().Perm()); err != nil {
 		return fmt.Errorf("can't write `%s`: %w", homePath, err)
 	}
 

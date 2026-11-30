@@ -38,6 +38,10 @@ var ErrNotRelative = errors.New("path must be relative to the home directory")
 // outside the tree it belongs to.
 var ErrSymlinkEscape = errors.New("path resolves outside its tree through a symbolic link")
 
+// ErrRepoMetadata is returned when a path would write inside the repository's
+// own `.git` directory, which the mirror must never carry.
+var ErrRepoMetadata = errors.New("path belongs to the repository's own `.git` directory")
+
 // Clean normalizes a path typed by the user into a path relative to the home
 // directory. It accepts a bare relative path (".gitconfig",
 // ".config/nvim/init.lua"), a path prefixed with "~", or an absolute path inside
@@ -63,7 +67,7 @@ func Clean(input string) (string, error) {
 	switch {
 	case input == "~":
 		return "", ErrEmpty
-	case strings.HasPrefix(input, "~"):
+	case isHomePrefix(input):
 		// "~/x" and "~\x" both mean "x relative to the home directory".
 		input = filepath.Join(home, strings.TrimLeft(input[1:], `/\`))
 	}
@@ -87,44 +91,117 @@ func Clean(input string) (string, error) {
 	return rel, nil
 }
 
+// isHomePrefix reports whether the input starts with a home prefix: "~" alone,
+// or "~" followed by a separator. An entry whose name merely starts with "~",
+// such as "~foo", is a literal file name and must keep it.
+func isHomePrefix(input string) bool {
+	if !strings.HasPrefix(input, "~") {
+		return false
+	}
+	if len(input) == 1 {
+		return true
+	}
+
+	return input[1] == '/' || input[1] == '\\' || input[1] == byte(filepath.Separator)
+}
+
 // Resolve maps a path already relative to the home directory to the pair
 // (repository path, home path). Both sides always land at the same relative
 // position, which is what keeps the repository a mirror of the home directory.
 //
 // The names are part of the contract: callers must pick the side matching the
 // direction they move data, because some commands read the repository and write
-// the home directory while others do the opposite.
+// the home directory while others do the opposite. A command that only touches
+// one side must resolve that side directly with ResolveRepo or ResolveHome.
 func Resolve(rel string) (repoPath, homePath string, err error) {
-	if filepath.IsAbs(rel) {
-		return "", "", fmt.Errorf("%w: `%s` is absolute, use Clean for user input", ErrNotRelative, rel)
-	}
-
-	rel = filepath.Clean(rel)
-	if rel == "." || !filepath.IsLocal(rel) {
-		return "", "", fmt.Errorf("%w: `%s`", ErrNotRelative, rel)
-	}
-
-	home := fs.UserHomeDir()
-	if home == "" {
-		return "", "", errors.New("home directory not found")
-	}
-
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return "", "", errors.New("app directory not found")
-	}
-
-	repoPath = filepath.Join(appDir, rel)
-	homePath = filepath.Join(home, rel)
-
-	if err := withinRealRoot(appDir, repoPath); err != nil {
+	repoPath, err = ResolveRepo(rel)
+	if err != nil {
 		return "", "", err
 	}
-	if err := withinRealRoot(home, homePath); err != nil {
+
+	homePath, err = ResolveHome(rel)
+	if err != nil {
 		return "", "", err
 	}
 
 	return repoPath, homePath, nil
+}
+
+// ResolveRepo maps a path already relative to the home directory to its
+// repository path. It validates only the repository side: a command that never
+// touches the home directory must not be rejected by a home layout it does not
+// write to.
+func ResolveRepo(rel string) (string, error) {
+	rel, err := normalizeRelative(rel)
+	if err != nil {
+		return "", err
+	}
+
+	appDir := fs.UserAppDir()
+	if appDir == "" {
+		return "", errors.New("app directory not found")
+	}
+
+	repoPath := filepath.Join(appDir, rel)
+	if err := withinRealRoot(appDir, repoPath); err != nil {
+		return "", err
+	}
+
+	return repoPath, nil
+}
+
+// ResolveHome maps a path already relative to the home directory to its home
+// path, validating only that side.
+func ResolveHome(rel string) (string, error) {
+	rel, err := normalizeRelative(rel)
+	if err != nil {
+		return "", err
+	}
+
+	home := fs.UserHomeDir()
+	if home == "" {
+		return "", errors.New("home directory not found")
+	}
+
+	homePath := filepath.Join(home, rel)
+	if err := withinRealRoot(home, homePath); err != nil {
+		return "", err
+	}
+
+	return homePath, nil
+}
+
+// normalizeRelative validates a path that is already relative to the home
+// directory, which is the form Resolve and its per-side variants expect.
+func normalizeRelative(rel string) (string, error) {
+	if filepath.IsAbs(rel) {
+		return "", fmt.Errorf("%w: `%s` is absolute, use Clean for user input", ErrNotRelative, rel)
+	}
+
+	rel = filepath.Clean(rel)
+	if rel == "." || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: `%s`", ErrNotRelative, rel)
+	}
+
+	return rel, nil
+}
+
+// IsRepoMetadata reports whether an absolute repository path is the
+// repository's own `.git` entry or lives inside it. A `.git` directory nested
+// deeper in the tree mirrors a home file and is not repository metadata.
+func IsRepoMetadata(repoPath string) bool {
+	appDir := fs.UserAppDir()
+	if appDir == "" {
+		return false
+	}
+
+	rel, err := filepath.Rel(appDir, repoPath)
+	if err != nil {
+		return false
+	}
+
+	rel = filepath.Clean(rel)
+	return rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator))
 }
 
 // withinRealRoot reports whether path stays inside root once symbolic links are
@@ -178,6 +255,18 @@ func ResolveInput(input string) (repoPath, homePath string, err error) {
 	}
 
 	return Resolve(rel)
+}
+
+// ResolveRepoInput accepts what a user types on the command line and resolves
+// only the repository side, for commands that never read or write the home
+// directory.
+func ResolveRepoInput(input string) (string, error) {
+	rel, err := Clean(input)
+	if err != nil {
+		return "", err
+	}
+
+	return ResolveRepo(rel)
 }
 
 // FromAbs converts an absolute repository path into the path Resolve expects, so

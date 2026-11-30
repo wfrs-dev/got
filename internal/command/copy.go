@@ -44,6 +44,13 @@ func (c CopyCommand) Execute() error {
 		return fmt.Errorf("can't copy `%s`: %w", c.path, err)
 	}
 
+	// apply skips the repository's own `.git` while it walks; copy takes a
+	// single path, so the guard is explicit here. Overwriting `.git/config`
+	// would point the repository at a different remote or corrupt its state.
+	if paths.IsRepoMetadata(repoPath) {
+		return fmt.Errorf("can't copy `%s`: %w", c.path, paths.ErrRepoMetadata)
+	}
+
 	inHome, err := fs.Exists(homePath)
 	if err != nil {
 		return fmt.Errorf("can't copy `%s`: %w", c.path, err)

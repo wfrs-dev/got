@@ -156,6 +156,56 @@ func TestRenderRefusesUnresolvedTemplateData(t *testing.T) {
 	}
 }
 
+// Covers the R2-002 gap: a source that already carries the literal placeholder
+// must not exempt the whole template, so a mixed file still fails.
+func TestRenderRefusesMixedLiteralPlaceholderAndMissingData(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeRepoFile(t, appDir, ".gitconfig", "note: <no value> means missing\nemail = {{.Email}}\n", 0o644)
+
+	if err := Render(".gitconfig", nil); err == nil {
+		t.Fatal("Render(literal placeholder plus missing data) = nil, want an error")
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
+		t.Error("a file containing the unresolved placeholder was written to the home directory")
+	}
+}
+
+// Covers the R2-002 residual: a literal placeholder that a branch never emits
+// must not inflate the allowance for a real one.
+func TestRenderRefusesPlaceholderFromUnemittedSourceLiteral(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeRepoFile(t, appDir, ".gitconfig", "{{range .Items}}<no value>{{end}}x = {{.Missing}}\n", 0o644)
+
+	if err := Render(".gitconfig", map[string]any{"Items": []int{}}); err == nil {
+		t.Fatal("Render(unemitted literal placeholder plus missing data) = nil, want an error")
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
+		t.Error("a file containing the unresolved placeholder was written to the home directory")
+	}
+}
+
+// Covers the other R2-002 side: emitting the literal placeholder several times
+// is ordinary text, not unresolved data.
+func TestRenderAllowsARepeatedLiteralPlaceholder(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "{{define \"p\"}}<no value>{{end}}a{{template \"p\"}}b{{template \"p\"}}\n"
+	writeRepoFile(t, appDir, ".vimrc", content, 0o644)
+
+	if err := Render(".vimrc", nil); err != nil {
+		t.Fatalf("Render(template emitting the literal placeholder twice) returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".vimrc"))
+	if err != nil {
+		t.Fatalf("reading rendered file: %v", err)
+	}
+	if want := "a<no value>b<no value>\n"; string(got) != want {
+		t.Errorf("rendered content = %q, want %q", string(got), want)
+	}
+}
+
 func TestRenderRejectsEscapePath(t *testing.T) {
 	_, _ = sandbox(t)
 

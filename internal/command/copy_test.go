@@ -1,10 +1,13 @@
 package command
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wfrs-dev/got/internal/paths"
 )
 
 func TestCopyCopiesFileFromHomeIntoRepository(t *testing.T) {
@@ -113,6 +116,33 @@ func TestCopyRejectsEscapePath(t *testing.T) {
 	outside := filepath.Join(filepath.Dir(filepath.Dir(appDir)), "escaped")
 	if _, err := os.Stat(outside); err == nil {
 		t.Errorf("CopyCommand.Execute created %q outside the repository", outside)
+	}
+}
+
+// Covers the R1-002 gap: copy has no walk that skips the repository's own .git,
+// so it has to refuse that path explicitly instead of overwriting the
+// repository's config.
+func TestCopyForceRefusesRepositoryGitMetadata(t *testing.T) {
+	home, appDir := sandbox(t)
+	seeded := "[core]\n\trepositoryformatversion = 0\n"
+	writeHomeFile(t, home, ".git/config", "[core]\n\trepositoryformatversion = 1\n")
+	writeHomeFile(t, appDir, ".git/config", seeded)
+
+	cmd := CopyCommand{path: ".git/config", force: true}
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("CopyCommand.Execute(.git/config, force) = nil, want an error")
+	}
+	if !errors.Is(err, paths.ErrRepoMetadata) {
+		t.Errorf("error = %v, want paths.ErrRepoMetadata", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(appDir, ".git", "config"))
+	if err != nil {
+		t.Fatalf("reading the repository config: %v", err)
+	}
+	if string(got) != seeded {
+		t.Errorf("repository config = %q, want it unchanged as %q", string(got), seeded)
 	}
 }
 
