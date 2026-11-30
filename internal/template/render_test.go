@@ -1,14 +1,12 @@
 package template
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/wfrs-dev/got/internal/fs"
-	"github.com/wfrs-dev/got/internal/paths"
 )
 
 // sandbox points the home directory and the application directory at
@@ -53,206 +51,109 @@ func writeRepoFile(t *testing.T, appDir, rel, content string, mode os.FileMode) 
 	return abs
 }
 
-func TestRenderWritesToMirroredHomePath(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".bashrc", "export EDITOR={{.Editor}}\n", 0o644)
+// renderRepoFile seeds a repository file and renders it, returning the bytes a
+// caller would write to the home directory.
+func renderRepoFile(t *testing.T, appDir, rel, content string, data any) ([]byte, error) {
+	t.Helper()
 
-	if err := Render(".bashrc", map[string]string{"Editor": "nvim"}); err != nil {
-		t.Fatalf("Render returned error: %v", err)
-	}
+	return RenderFile(writeRepoFile(t, appDir, rel, content, 0o644), data)
+}
 
-	got, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+func TestRenderFileRendersTemplateData(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	got, err := renderRepoFile(t, appDir, ".bashrc", "export EDITOR={{.Editor}}\n", map[string]string{"Editor": "nvim"})
 	if err != nil {
-		t.Fatalf("reading rendered file: %v", err)
+		t.Fatalf("RenderFile returned error: %v", err)
 	}
 	if want := "export EDITOR=nvim\n"; string(got) != want {
 		t.Errorf("rendered content = %q, want %q", string(got), want)
 	}
 }
 
-func TestRenderRejectsRepositoryAbsolutePath(t *testing.T) {
+func TestRenderFileReturnsErrorOnBrokenTemplate(t *testing.T) {
 	_, appDir := sandbox(t)
-	abs := writeRepoFile(t, appDir, ".gitconfig", "[user]\n", 0o644)
 
-	// apply walks the repository and therefore holds absolute paths. Passing one
-	// must fail loudly instead of panicking or writing outside the mirror.
-	if err := Render(abs, nil); !errors.Is(err, paths.ErrNotRelative) {
-		t.Errorf("Render(absolute repository path) = %v, want paths.ErrNotRelative", err)
+	if _, err := renderRepoFile(t, appDir, ".gitconfig", "{{ if }}\n", nil); err == nil {
+		t.Error("RenderFile(malformed template) = nil, want an error")
 	}
 }
 
-func TestRenderRejectsRepositoryAbsolutePathWhenRepositoryIsInsideHome(t *testing.T) {
-	// The default XDG layout puts the repository under $HOME/.local/share/uchi, so
-	// an absolute repository path is also inside the home directory. Resolving it
-	// as user input would silently produce a doubled path instead of an error.
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatalf("creating sandbox home: %v", err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", "")
-
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		t.Fatal("app directory could not be resolved")
-	}
-	abs := writeRepoFile(t, appDir, ".gitconfig", "[user]\n", 0o644)
-
-	if err := Render(abs, nil); !errors.Is(err, paths.ErrNotRelative) {
-		t.Errorf("Render(absolute repository path inside home) = %v, want paths.ErrNotRelative", err)
-	}
-}
-
-func TestRenderCreatesMissingParentDirectory(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".config/nvim/init.lua", "-- nvim\n", 0o644)
-
-	if err := Render(".config/nvim/init.lua", nil); err != nil {
-		t.Fatalf("Render returned error: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(home, ".config", "nvim", "init.lua")); err != nil {
-		t.Errorf("rendered file was not created in the mirrored path: %v", err)
-	}
-}
-
-func TestRenderPreservesSourceMode(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, "bin/script", "#!/bin/sh\n", 0o755)
-
-	if err := Render("bin/script", nil); err != nil {
-		t.Fatalf("Render returned error: %v", err)
-	}
-
-	info, err := os.Stat(filepath.Join(home, "bin", "script"))
-	if err != nil {
-		t.Fatalf("stating rendered file: %v", err)
-	}
-	if got, want := info.Mode().Perm(), os.FileMode(0o755); got != want {
-		t.Errorf("rendered file mode = %v, want %v", got, want)
-	}
-}
-
-func TestRenderReturnsErrorOnBrokenTemplate(t *testing.T) {
+func TestRenderFileRefusesUnresolvedTemplateData(t *testing.T) {
 	_, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".gitconfig", "{{ if }}\n", 0o644)
 
-	if err := Render(".gitconfig", nil); err == nil {
-		t.Error("Render(malformed template) = nil, want an error")
+	if _, err := renderRepoFile(t, appDir, ".gitconfig", "email = {{.Email}}\n", nil); err == nil {
+		t.Error("RenderFile(template needing absent data) = nil, want an error")
 	}
 }
 
-func TestRenderRefusesUnresolvedTemplateData(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".gitconfig", "email = {{.Email}}\n", 0o644)
-
-	if err := Render(".gitconfig", nil); err == nil {
-		t.Fatal("Render(template needing absent data) = nil, want an error")
-	}
-
-	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
-		t.Error("a file containing the unresolved placeholder was written to the home directory")
-	}
-}
-
-// Covers the R2-002 gap: a source that already carries the literal placeholder
-// must not exempt the whole template, so a mixed file still fails.
-func TestRenderRefusesMixedLiteralPlaceholderAndMissingData(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".gitconfig", "note: <no value> means missing\nemail = {{.Email}}\n", 0o644)
-
-	if err := Render(".gitconfig", nil); err == nil {
-		t.Fatal("Render(literal placeholder plus missing data) = nil, want an error")
-	}
-
-	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
-		t.Error("a file containing the unresolved placeholder was written to the home directory")
-	}
-}
-
-// Covers the R2-002 residual: a literal placeholder that a branch never emits
-// must not inflate the allowance for a real one.
-func TestRenderRefusesPlaceholderFromUnemittedSourceLiteral(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".gitconfig", "{{range .Items}}<no value>{{end}}x = {{.Missing}}\n", 0o644)
-
-	if err := Render(".gitconfig", map[string]any{"Items": []int{}}); err == nil {
-		t.Fatal("Render(unemitted literal placeholder plus missing data) = nil, want an error")
-	}
-
-	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
-		t.Error("a file containing the unresolved placeholder was written to the home directory")
-	}
-}
-
-// Covers the other R2-002 side: emitting the literal placeholder several times
-// is ordinary text, not unresolved data.
-func TestRenderAllowsARepeatedLiteralPlaceholder(t *testing.T) {
-	home, appDir := sandbox(t)
-	content := "{{define \"p\"}}<no value>{{end}}a{{template \"p\"}}b{{template \"p\"}}\n"
-	writeRepoFile(t, appDir, ".vimrc", content, 0o644)
-
-	if err := Render(".vimrc", nil); err != nil {
-		t.Fatalf("Render(template emitting the literal placeholder twice) returned error: %v", err)
-	}
-
-	got, err := os.ReadFile(filepath.Join(home, ".vimrc"))
-	if err != nil {
-		t.Fatalf("reading rendered file: %v", err)
-	}
-	if want := "a<no value>b<no value>\n"; string(got) != want {
-		t.Errorf("rendered content = %q, want %q", string(got), want)
-	}
-}
-
-func TestRenderRejectsEscapePath(t *testing.T) {
-	_, _ = sandbox(t)
-
-	if err := Render("../../escape", nil); !errors.Is(err, paths.ErrNotRelative) {
-		t.Errorf("Render(escape) = %v, want paths.ErrNotRelative", err)
-	}
-}
-
-func TestRenderAllowsALiteralPlaceholderInAPlainFile(t *testing.T) {
-	home, appDir := sandbox(t)
+func TestRenderFileAllowsALiteralPlaceholderInAPlainFile(t *testing.T) {
+	_, appDir := sandbox(t)
 	content := "note: text/template prints <no value> for missing keys\n"
-	writeRepoFile(t, appDir, ".vimrc", content, 0o644)
 
-	if err := Render(".vimrc", nil); err != nil {
-		t.Fatalf("Render(plain file with literal placeholder) returned error: %v", err)
-	}
-
-	got, err := os.ReadFile(filepath.Join(home, ".vimrc"))
+	got, err := renderRepoFile(t, appDir, ".vimrc", content, nil)
 	if err != nil {
-		t.Fatalf("reading rendered file: %v", err)
+		t.Fatalf("RenderFile(plain file with literal placeholder) returned error: %v", err)
 	}
 	if string(got) != content {
 		t.Errorf("rendered content = %q, want %q", string(got), content)
 	}
 }
 
-func TestRenderDoesNotWidenAnExistingDestinationMode(t *testing.T) {
-	home, appDir := sandbox(t)
-	writeRepoFile(t, appDir, ".config/app/settings.conf", "theme = dark\n", 0o644)
+// Covers the R2-002 side that a count-based guard got wrong: emitting the
+// literal placeholder several times is ordinary text, not unresolved data.
+func TestRenderFileAllowsARepeatedLiteralPlaceholder(t *testing.T) {
+	_, appDir := sandbox(t)
+	source := `{{define "p"}}<no value>{{end}}a{{template "p"}}b{{template "p"}}` + "\n"
 
-	private := filepath.Join(home, ".config", "app", "settings.conf")
-	if err := os.MkdirAll(filepath.Dir(private), 0o700); err != nil {
-		t.Fatalf("creating private directory: %v", err)
-	}
-	if err := os.WriteFile(private, []byte("theme = dark\n"), 0o600); err != nil {
-		t.Fatalf("seeding private file: %v", err)
-	}
-
-	if err := Render(".config/app/settings.conf", nil); err != nil {
-		t.Fatalf("Render returned error: %v", err)
-	}
-
-	info, err := os.Stat(private)
+	got, err := renderRepoFile(t, appDir, ".vimrc", source, nil)
 	if err != nil {
-		t.Fatalf("stating private file: %v", err)
+		t.Fatalf("RenderFile(template emitting the literal placeholder twice) returned error: %v", err)
 	}
-	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
-		t.Errorf("existing destination mode = %v, want it left at %v", got, want)
+	if want := "a<no value>b<no value>\n"; string(got) != want {
+		t.Errorf("rendered content = %q, want %q", string(got), want)
+	}
+}
+
+func TestRenderFileAllowsLiteralPlaceholderInAnEmittedBranch(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	got, err := renderRepoFile(t, appDir, ".vimrc", "{{if true}}<no value>{{end}}\n", nil)
+	if err != nil {
+		t.Fatalf("RenderFile returned error: %v", err)
+	}
+	if want := "<no value>\n"; string(got) != want {
+		t.Errorf("rendered content = %q, want %q", string(got), want)
+	}
+}
+
+func TestRenderFileRefusesMixedLiteralPlaceholderAndMissingData(t *testing.T) {
+	_, appDir := sandbox(t)
+	source := "note: <no value> means missing\nemail = {{.Email}}\n"
+
+	if _, err := renderRepoFile(t, appDir, ".gitconfig", source, nil); err == nil {
+		t.Error("RenderFile(literal placeholder plus missing data) = nil, want an error")
+	}
+}
+
+// Covers the R2-002 residual: a literal placeholder that a branch never emits
+// must not excuse a real one.
+func TestRenderFileRefusesPlaceholderFromUnemittedSourceLiteral(t *testing.T) {
+	_, appDir := sandbox(t)
+	source := "{{range .Items}}<no value>{{end}}x = {{.Missing}}\n"
+
+	if _, err := renderRepoFile(t, appDir, ".gitconfig", source, map[string]any{"Items": []int{}}); err == nil {
+		t.Error("RenderFile(unemitted literal placeholder plus missing data) = nil, want an error")
+	}
+}
+
+// Covers the guard's safe direction: a placeholder assembled by an action is
+// indistinguishable from an unresolved key, so it is refused rather than
+// written into a live configuration.
+func TestRenderFileRefusesPlaceholderAssembledAtRunTime(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	if _, err := renderRepoFile(t, appDir, ".gitconfig", `{{printf "<no %s>" "value"}}`+"\n", nil); err == nil {
+		t.Error("RenderFile(placeholder assembled at run time) = nil, want an error")
 	}
 }

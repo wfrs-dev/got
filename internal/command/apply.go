@@ -4,16 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	iofs "io/fs"
 	"os"
-	"path/filepath"
-	"sort"
 	"unicode/utf8"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
-	"github.com/wfrs-dev/got/internal/paths"
-	"github.com/wfrs-dev/got/internal/template"
 )
 
 type ApplyCommand struct {
@@ -43,92 +38,23 @@ func (c ApplyCommand) Execute() error {
 		return errors.New("app directory not found")
 	}
 
-	var rels []string
-	err := filepath.WalkDir(appDir, func(path string, d iofs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, iofs.ErrPermission) {
-				return nil
-			}
-			return walkErr
-		}
-		// The repository's own version control metadata is not a dotfile to
-		// deploy: mirroring it would overwrite $HOME/.git. A linked worktree or a
-		// submodule keeps a `.git` file here instead of a directory.
-		if path == filepath.Join(appDir, ".git") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-
-		rel, err := paths.FromAbs(appDir, path)
-		if err != nil {
-			return err
-		}
-		rels = append(rels, rel)
-
-		return nil
-	})
+	// The plan resolves and renders everything before the first write, so a
+	// template that cannot render leaves the home directory untouched instead of
+	// half applied.
+	plan, err := BuildPlan(appDir, nil)
 	if err != nil {
-		return fmt.Errorf("error walking %q: %w", appDir, err)
+		return err
 	}
-
-	if len(rels) == 0 {
+	if len(plan) == 0 {
 		return errors.New("nothing to do")
 	}
 
-	sort.Strings(rels)
-
-	for _, rel := range rels {
-		kind, err := applyFile(rel, c.dryRun)
-		if err != nil {
-			return err
-		}
-		if c.dryRun {
-			fmt.Printf("[dry-run] would %s %s\n", kind, filepath.Join(fs.UserHomeDir(), rel))
-		}
+	if c.dryRun {
+		plan.Report(os.Stdout)
+		return nil
 	}
 
-	return nil
-}
-
-// applyFile writes the repository file stored at the given repository-relative
-// path to the mirrored path inside the home directory. Text files are rendered
-// as templates, everything else is copied verbatim. It reports which operation
-// it performed so a dry run can describe it, and performs nothing when dryRun is
-// set.
-func applyFile(rel string, dryRun bool) (kind string, err error) {
-	repoPath, homePath, err := paths.Resolve(rel)
-	if err != nil {
-		return "", err
-	}
-
-	info, err := os.Stat(repoPath)
-	if err != nil {
-		return "", fmt.Errorf("can't read `%s`: %w", rel, err)
-	}
-
-	if info.Mode().IsRegular() && isTextFile(repoPath) {
-		if dryRun {
-			return "render", nil
-		}
-		if err := template.Render(rel, nil); err != nil {
-			return "", fmt.Errorf("can't render file `%s`: %w", rel, err)
-		}
-		return "render", nil
-	}
-
-	if dryRun {
-		return "copy", nil
-	}
-	if err := fs.Copy(repoPath, homePath); err != nil {
-		return "", fmt.Errorf("can't copy file `%s`: %w", rel, err)
-	}
-
-	return "copy", nil
+	return plan.Apply()
 }
 
 func isTextFile(path string) bool {
