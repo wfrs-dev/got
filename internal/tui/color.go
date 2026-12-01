@@ -62,6 +62,17 @@ var colors = map[string]int{
 	"/":     0,
 }
 
+// colorCodes indexes colors by lowercase tag so a tag matches regardless of how
+// it is written, while the colors table above stays readable in camelCase.
+var colorCodes = func() map[string]int {
+	index := make(map[string]int, len(colors))
+	for name, code := range colors {
+		index[strings.ToLower(name)] = code
+	}
+
+	return index
+}()
+
 // Colorize retorna una cadena con los colores y estilos ANSI aplicados ademas de realizar el formato de la funcion `fmt.Sprintf`
 func Colorize(format string, a ...any) string {
 	c := IsColor()
@@ -73,7 +84,7 @@ func Colorize(format string, a ...any) string {
 				sb := strings.Builder{}
 				lowerKey := strings.ToLower(strings.Trim(s, " <>"))
 				for v := range strings.SplitSeq(lowerKey, "+") {
-					if value, ok := colors[v]; ok {
+					if value, ok := colorCodes[v]; ok {
 						sb.WriteString(escapeSequence(value))
 					}
 				}

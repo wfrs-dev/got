@@ -55,15 +55,12 @@ func Render(rel string, data any) error {
 		return fmt.Errorf("can't create directory for `%s`: %w", homePath, err)
 	}
 
-	mode := info.Mode().Perm()
-	if err := os.WriteFile(homePath, buf.Bytes(), mode); err != nil {
+	// The source mode applies only when the file is created. An existing
+	// destination keeps the mode it already has: adopting the repository's bits
+	// would widen a file that was already in place, turning a private 0600 config
+	// into a 0644 one.
+	if err := os.WriteFile(homePath, buf.Bytes(), info.Mode().Perm()); err != nil {
 		return fmt.Errorf("can't write `%s`: %w", homePath, err)
-	}
-
-	// os.WriteFile only applies the mode when it creates the file, so an
-	// existing destination needs an explicit chmod to match the repository.
-	if err := os.Chmod(homePath, mode); err != nil {
-		return fmt.Errorf("can't set mode on `%s`: %w", homePath, err)
 	}
 
 	return nil
