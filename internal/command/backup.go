@@ -51,6 +51,26 @@ func (p Plan) snapshot() (string, error) {
 		return "", nil
 	}
 
+	dir, err := newSnapshotRoot()
+	if err != nil {
+		return "", err
+	}
+
+	for _, entry := range overwrites {
+		if err := entry.backUpTo(dir); err != nil {
+			// A half written snapshot is not a safety net, and leaving it behind
+			// would suggest a restore that does not exist.
+			os.RemoveAll(dir)
+			return "", err
+		}
+	}
+
+	return dir, nil
+}
+
+// newSnapshotRoot creates an empty snapshot directory under backupRoot and
+// returns it.
+func newSnapshotRoot() (string, error) {
 	root := backupRoot()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", fmt.Errorf("can't create the backup directory `%s`: %w", root, err)
@@ -67,15 +87,6 @@ func (p Plan) snapshot() (string, error) {
 	dir, err := os.MkdirTemp(root, time.Now().Format("20060102-150405")+"-")
 	if err != nil {
 		return "", fmt.Errorf("can't start a backup in `%s`: %w", root, err)
-	}
-
-	for _, entry := range overwrites {
-		if err := entry.backUpTo(dir); err != nil {
-			// A half written snapshot is not a safety net, and leaving it behind
-			// would suggest a restore that does not exist.
-			os.RemoveAll(dir)
-			return "", err
-		}
 	}
 
 	return dir, nil
