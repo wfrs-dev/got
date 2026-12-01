@@ -180,15 +180,15 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	}
 
 	fmt.Println(
-		tui.Colorize("<blue> \uF0C5 %s \uF061 %s</>", prettyPath(src), prettyPath(dst)),
+		tui.Colorize("<blue> \uF0C5 %s \uF061 %s</>", PrettyPath(src), PrettyPath(dst)),
 	)
 
 	return out.Close()
 }
 
-// prettyPath shortens a path inside the home directory to a "~/" form so the
+// PrettyPath shortens a path inside the home directory to a "~/" form so a
 // progress line stays readable, and leaves any other path untouched.
-func prettyPath(path string) string {
+func PrettyPath(path string) string {
 	home := UserHomeDir()
 	if home == "" {
 		return path
