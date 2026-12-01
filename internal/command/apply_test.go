@@ -693,3 +693,227 @@ func TestApplyPreservesTheModeOfASymlinkTarget(t *testing.T) {
 		t.Errorf("link target content = %q, want it updated to %q", string(got), want)
 	}
 }
+
+// snapshotDir returns the single backup snapshot an apply run created under the
+// application directory, and fails when there is not exactly one.
+func snapshotDir(t *testing.T, appDir string) string {
+	t.Helper()
+
+	root := filepath.Join(appDir, ".got", "backups")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("reading the backup directory %q: %v", root, err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if len(names) != 1 {
+		t.Fatalf("backup snapshots = %v, want exactly one", names)
+	}
+
+	return filepath.Join(root, names[0])
+}
+
+// assertNoBackupSnapshot fails when apply created a snapshot even though the run
+// had nothing to overwrite.
+func assertNoBackupSnapshot(t *testing.T, appDir string) {
+	t.Helper()
+
+	root := filepath.Join(appDir, ".got", "backups")
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("apply created the backup directory %q without overwriting anything", root)
+	}
+}
+
+// Guards the promise that a file the run replaces is recoverable: the previous
+// content is kept under the application directory, not thrown away.
+func TestApplyBacksUpTheFileItOverwrites(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rel     string
+		old     string
+		current string
+	}{
+		{name: "rendered text", rel: ".bashrc", old: "export EDITOR=vi\n", current: "export EDITOR=nvim\n"},
+		{name: "copied binary", rel: "bin/tool", old: "old\x00payload", current: "new\x00payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, appDir := sandbox(t)
+			writeHomeFile(t, appDir, tc.rel, tc.current)
+			writeHomeFile(t, home, tc.rel, tc.old)
+
+			if err := (&ApplyCommand{}).Execute(); err != nil {
+				t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+			}
+
+			applied, err := os.ReadFile(filepath.Join(home, tc.rel))
+			if err != nil {
+				t.Fatalf("reading the applied destination: %v", err)
+			}
+			if string(applied) != tc.current {
+				t.Errorf("destination content = %q, want %q", string(applied), tc.current)
+			}
+
+			backed, err := os.ReadFile(filepath.Join(snapshotDir(t, appDir), tc.rel))
+			if err != nil {
+				t.Fatalf("reading the backup: %v", err)
+			}
+			if string(backed) != tc.old {
+				t.Errorf("backup content = %q, want the previous content %q", string(backed), tc.old)
+			}
+		})
+	}
+}
+
+// A restore has to give the file back as it was, so the backup keeps the mode
+// the destination had before the overwrite.
+func TestApplyBackupKeepsTheDestinationMode(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".secret-conf", "token = new\n")
+
+	writeHomeFile(t, home, ".secret-conf", "token = old\n")
+	destination := filepath.Join(home, ".secret-conf")
+	if err := os.Chmod(destination, 0o600); err != nil {
+		t.Fatalf("making the destination private: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	info, err := os.Stat(filepath.Join(snapshotDir(t, appDir), ".secret-conf"))
+	if err != nil {
+		t.Fatalf("stating the backup: %v", err)
+	}
+	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("backup mode = %v, want the destination's previous mode %v", got, want)
+	}
+}
+
+// A run that only creates files and leaves the rest untouched has nothing to
+// preserve, so it starts no snapshot at all.
+func TestApplyStartsNoSnapshotWithoutOverwrites(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".gitconfig", "[user]\n\tname = Someone\n")
+
+	writeHomeFile(t, home, ".gitconfig", "[user]\n\tname = Someone\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	assertNoBackupSnapshot(t, appDir)
+}
+
+// A destination reached through a symbolic link keeps the link, so what changes
+// is the target: the previous target content is what a restore needs.
+func TestApplyBacksUpTheSymlinkTargetItOverwrites(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".link-conf", "token = new\n")
+
+	writeHomeFile(t, home, "target/link-conf", "token = old\n")
+	destination := filepath.Join(home, ".link-conf")
+	if err := os.Symlink(filepath.Join("target", "link-conf"), destination); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	backed, err := os.ReadFile(filepath.Join(snapshotDir(t, appDir), ".link-conf"))
+	if err != nil {
+		t.Fatalf("reading the backup: %v", err)
+	}
+	if want := "token = old\n"; string(backed) != want {
+		t.Errorf("backup content = %q, want the link target's previous content %q", string(backed), want)
+	}
+}
+
+// The backup is the safety net for the whole run, so a snapshot that cannot be
+// started stops the run before the first overwrite reaches the home directory.
+func TestApplyWritesNothingWhenTheSnapshotFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions, so the snapshot cannot be made to fail")
+	}
+
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, home, ".bashrc", "export EDITOR=vi\n")
+
+	root := filepath.Join(appDir, ".got", "backups")
+	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
+		t.Fatalf("creating the state directory: %v", err)
+	}
+	if err := os.Mkdir(root, 0o500); err != nil {
+		t.Fatalf("creating a read-only backup directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
+
+	if err := (&ApplyCommand{}).Execute(); err == nil {
+		t.Fatal("ApplyCommand.Execute() with an unusable backup directory returned no error")
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+	if err != nil {
+		t.Fatalf("reading the untouched destination: %v", err)
+	}
+	if want := "export EDITOR=vi\n"; string(got) != want {
+		t.Errorf("destination content = %q, want it left at %q", string(got), want)
+	}
+}
+
+// A dry run has to report the snapshot it would start, or the user cannot tell
+// whether apply would touch anything recoverable.
+func TestApplyDryRunReportsTheSnapshot(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, home, ".bashrc", "export EDITOR=vi\n")
+
+	out := captureStdout(t, func() {
+		if err := (&ApplyCommand{dryRun: true}).Execute(); err != nil {
+			t.Errorf("ApplyCommand.Execute(dry-run) returned error: %v", err)
+		}
+	})
+
+	if want := "would back up " + filepath.Join(home, ".bashrc"); !strings.Contains(out, want) {
+		t.Errorf("dry run output = %q, want it to contain %q", out, want)
+	}
+	assertNoBackupSnapshot(t, appDir)
+}
+
+// The snapshot lives inside the repository's own directory, so the plan must not
+// treat it as a dotfile to deploy: mirroring it would copy the backup into the
+// home directory and back up the backups on every later run.
+func TestApplyDoesNotMirrorItsOwnBackups(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, home, ".bashrc", "export EDITOR=vi\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	out := captureStdout(t, func() {
+		if err := (&ApplyCommand{}).Execute(); err != nil {
+			t.Errorf("second ApplyCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	if out != "" {
+		t.Errorf("second apply output = %q, want it empty", out)
+	}
+
+	for _, rel := range []string{"backups", ".got"} {
+		if _, err := os.Stat(filepath.Join(home, rel)); !os.IsNotExist(err) {
+			t.Errorf("second apply mirrored the repository's %q into the home directory", rel)
+		}
+	}
+
+	// One snapshot from the run that overwrote something; the second run
+	// overwrites nothing and must not add another.
+	snapshotDir(t, appDir)
+}

@@ -96,10 +96,10 @@ func BuildPlan(appDir string, data any) (Plan, error) {
 			}
 			return walkErr
 		}
-		// The repository's own version control metadata is not a dotfile to
-		// deploy: mirroring it would overwrite $HOME/.git. A linked worktree or a
-		// submodule keeps a `.git` file here instead of a directory.
-		if path == filepath.Join(appDir, ".git") {
+		// The repository's own control entries are not dotfiles to deploy. A
+		// linked worktree or a submodule keeps a `.git` file here instead of a
+		// directory, so a file is skipped as well.
+		if isRepositoryMetadata(appDir, path) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -134,6 +134,27 @@ func BuildPlan(appDir string, data any) (Plan, error) {
 	}
 
 	return plan, nil
+}
+
+// isRepositoryMetadata reports whether path is one of the repository's own
+// top level control entries, which describe the repository instead of being a
+// dotfile it deploys.
+//
+// Mirroring `.git` would overwrite $HOME/.git. Mirroring the directory got keeps
+// its own state in would copy the backup snapshots into the home directory and
+// then back up the backups on every later run. Only the top level counts, so a
+// nested `.git` or `.got` inside a repository subdirectory still deploys.
+func isRepositoryMetadata(appDir, path string) bool {
+	if filepath.Dir(path) != appDir {
+		return false
+	}
+
+	switch filepath.Base(path) {
+	case ".git", ".got":
+		return true
+	default:
+		return false
+	}
 }
 
 // buildEntry resolves one repository file, renders it when it is text and
@@ -218,8 +239,23 @@ func actionFor(entry Entry, regular bool) (Action, error) {
 	return ActionOverwrite, nil
 }
 
-// Apply writes every entry that is not identical.
+// Apply writes every entry that is not identical, after backing up what it
+// replaces.
 func (p Plan) Apply() error {
+	dir, err := p.snapshot()
+	if err != nil {
+		return err
+	}
+	if dir != "" {
+		fmt.Println(
+			tui.Colorize(
+				"<blue> backup of %d file(s) in %s</>",
+				p.overwriteCount(),
+				fs.PrettyPath(dir),
+			),
+		)
+	}
+
 	for _, entry := range p {
 		if entry.Action == ActionIdentical {
 			continue
@@ -242,6 +278,10 @@ func (p Plan) Report(w io.Writer) {
 		if entry.Action == ActionIdentical {
 			fmt.Fprintf(w, "[dry-run] would leave %s unchanged\n", entry.HomePath)
 			continue
+		}
+
+		if entry.Action == ActionOverwrite {
+			fmt.Fprintf(w, "[dry-run] would back up %s before overwriting it\n", entry.HomePath)
 		}
 
 		fmt.Fprintf(w, "[dry-run] would %s %s\n", entry.Kind, entry.HomePath)
