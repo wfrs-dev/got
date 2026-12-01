@@ -150,7 +150,7 @@ func isRepositoryMetadata(appDir, path string) bool {
 	}
 
 	switch filepath.Base(path) {
-	case ".git", ".got":
+	case ".git", stateDirName:
 		return true
 	default:
 		return false
