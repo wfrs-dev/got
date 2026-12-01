@@ -16,7 +16,7 @@ import (
 // home directory, so the mirror keeps being exactly what the repository says it
 // is, and BuildPlan skips that directory so a backup is never deployed.
 func backupRoot() string {
-	return filepath.Join(fs.UserAppDir(), ".got", "backups")
+	return filepath.Join(fs.UserAppDir(), stateDirName, "backups")
 }
 
 // overwriteCount is how many destinations the run replaces, which is what the
@@ -54,6 +54,12 @@ func (p Plan) snapshot() (string, error) {
 	root := backupRoot()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", fmt.Errorf("can't create the backup directory `%s`: %w", root, err)
+	}
+
+	// The snapshots live inside the repository, so the repository is told to
+	// ignore them. A store that cannot be told is still backed up.
+	if err := excludeStateDir(fs.UserAppDir()); err != nil {
+		fmt.Printf("warning: can't add `%s` to the repository's exclude file: %v\n", stateDirName, err)
 	}
 
 	// The timestamp is for a human reading the directory, so a collision (two
