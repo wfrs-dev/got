@@ -18,6 +18,8 @@ func main() {
 	app.AddCommand(&command.CopyCommand{})
 	app.AddCommand(&command.ApplyCommand{})
 	app.AddCommand(&command.RestoreCommand{})
+	app.AddCommand(&command.StatusCommand{})
+	app.AddCommand(&command.DiffCommand{})
 	app.Setup()
 
 	if err := app.Run(); err != nil {
