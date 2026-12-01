@@ -322,9 +322,19 @@ func (e Entry) write() error {
 	return nil
 }
 
-// replace writes the entry's content into a temporary file next to the
-// destination, gives that file the mode the destination must end up with and
-// renames it over the destination.
+// replace writes the entry's content over the destination it resolved for it,
+// with the mode the destination must end up with.
+func (e Entry) replace() error {
+	dest, err := e.destination()
+	if err != nil {
+		return err
+	}
+
+	return writeReplacing(dest, e.Content, e.mode(dest), e.HomePath)
+}
+
+// writeReplacing writes content at dest through a temporary file beside it and a
+// rename, leaving dest with the given mode.
 //
 // Writing in place would go through the destination's inode. When $HOME/.x is a
 // hard link to a file outside the home directory, truncating and rewriting it
@@ -333,49 +343,41 @@ func (e Entry) write() error {
 // leaves a half written destination behind because the old file stays intact
 // until the new one is complete.
 //
-// A destination that is a symbolic link is followed first: replacing the link
-// itself would detach a `~/.bashrc -> ~/dotfiles/bashrc` layout that the mirror
-// deliberately supports, and a link is not a hard link, so writing through it
-// cannot reach a file outside the home directory.
-func (e Entry) replace() error {
-	dest, err := e.destination()
-	if err != nil {
-		return err
-	}
-
+// label is what error messages name, so a caller can report the path a user
+// typed instead of the resolved one.
+func writeReplacing(dest string, content []byte, mode os.FileMode, label string) error {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("can't create directory for `%s`: %w", e.HomePath, err)
+		return fmt.Errorf("can't create directory for `%s`: %w", label, err)
 	}
 
 	tmp, err := os.CreateTemp(dir, ".got-tmp-"+filepath.Base(dest)+"-*")
 	if err != nil {
-		return fmt.Errorf("can't create a temporary file for `%s`: %w", e.HomePath, err)
+		return fmt.Errorf("can't create a temporary file for `%s`: %w", label, err)
 	}
 	tmpPath := tmp.Name()
 
-	_, writeErr := tmp.Write(e.Content)
+	_, writeErr := tmp.Write(content)
 	closeErr := tmp.Close()
 	if writeErr != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", e.HomePath, writeErr)
+		return fmt.Errorf("can't write `%s`: %w", label, writeErr)
 	}
 	if closeErr != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", e.HomePath, closeErr)
+		return fmt.Errorf("can't write `%s`: %w", label, closeErr)
 	}
 
 	// The mode is applied before the rename, so the destination never appears
-	// with the temporary file's own mode, and an existing destination keeps the
-	// mode it already had even though its inode is replaced.
-	if err := os.Chmod(tmpPath, e.mode(dest)); err != nil {
+	// with the temporary file's own mode.
+	if err := os.Chmod(tmpPath, mode); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", e.HomePath, err)
+		return fmt.Errorf("can't write `%s`: %w", label, err)
 	}
 
 	if err := os.Rename(tmpPath, dest); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", e.HomePath, err)
+		return fmt.Errorf("can't write `%s`: %w", label, err)
 	}
 
 	return nil
