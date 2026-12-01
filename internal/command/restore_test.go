@@ -29,17 +29,44 @@ func snapshotDirs(t *testing.T, appDir string) []string {
 	return dirs
 }
 
-// latestSnapshot is the most recent snapshot name, which is the one a restore
-// has to leave alone when it takes its own.
+// latestSnapshot is the only snapshot that exists, which is the shape of every
+// test that takes one and asks for it back by name. A test that takes a second
+// snapshot has to use newSnapshotAfter: a name carries a timestamp and a random
+// suffix, so the order snapshots are listed in is not the order they were taken.
 func latestSnapshot(t *testing.T, appDir string) string {
 	t.Helper()
 
 	dirs := snapshotDirs(t, appDir)
-	if len(dirs) == 0 {
-		t.Fatal("no backup snapshot was taken")
+	if len(dirs) != 1 {
+		t.Fatalf("snapshots = %v, want exactly one", dirs)
 	}
 
-	return dirs[len(dirs)-1]
+	return dirs[0]
+}
+
+// newSnapshotAfter is the snapshot that appeared after before was listed. Which
+// one a run took cannot be read from the names: two runs in the same second
+// differ only in the random suffix MkdirTemp appends, and "-1270963374" sorts
+// before "-3639671930" whatever the order they were created in.
+func newSnapshotAfter(t *testing.T, appDir string, before []string) string {
+	t.Helper()
+
+	known := make(map[string]bool, len(before))
+	for _, name := range before {
+		known[name] = true
+	}
+
+	var fresh []string
+	for _, name := range snapshotDirs(t, appDir) {
+		if !known[name] {
+			fresh = append(fresh, name)
+		}
+	}
+	if len(fresh) != 1 {
+		t.Fatalf("snapshots added by the run = %v, want exactly one", fresh)
+	}
+
+	return fresh[0]
 }
 
 // Guards the whole point of the backup: a file the user wants back after an
@@ -57,10 +84,12 @@ func TestRestoreBringsBackWhatApplyOverwrote(t *testing.T) {
 	// back afterwards.
 	writeHomeFile(t, home, ".bashrc", "export EDITOR=ed\n")
 
+	before := snapshotDirs(t, appDir)
 	name := latestSnapshot(t, appDir)
 	if err := (&RestoreCommand{snapshot: name}).Execute(); err != nil {
 		t.Fatalf("RestoreCommand.Execute() returned error: %v", err)
 	}
+	taken := newSnapshotAfter(t, appDir, before)
 
 	got, err := os.ReadFile(filepath.Join(home, ".bashrc"))
 	if err != nil {
@@ -71,7 +100,7 @@ func TestRestoreBringsBackWhatApplyOverwrote(t *testing.T) {
 	}
 
 	// Restoring is itself a write, so the state it replaced is recoverable.
-	saved := filepath.Join(appDir, ".got", "backups", latestSnapshot(t, appDir), ".bashrc")
+	saved := filepath.Join(appDir, ".got", "backups", taken, ".bashrc")
 	content, err := os.ReadFile(saved)
 	if err != nil {
 		t.Fatalf("reading the snapshot the restore took: %v", err)
