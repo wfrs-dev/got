@@ -115,6 +115,130 @@ func TestApplyDryRunWritesNothingAndReportsThePlan(t *testing.T) {
 	}
 }
 
+// Covers R4-002: a template that cannot render must stop the run before any
+// other file reaches the home directory, instead of leaving it half applied.
+func TestApplyWritesNothingWhenAnyTemplateFails(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".aa-normal", "editor = nvim\n")
+	writeHomeFile(t, appDir, ".zz-broken", "{{ if }}\n")
+
+	if err := (&ApplyCommand{}).Execute(); err == nil {
+		t.Fatal("ApplyCommand.Execute(broken template) = nil, want an error")
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".aa-normal")); !os.IsNotExist(err) {
+		t.Error("apply wrote a file before failing on a later broken template")
+	}
+}
+
+// Covers the skip case the plan has to distinguish: a file that already matches
+// is reported but never rewritten.
+func TestApplyLeavesAnIdenticalFileUntouched(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	applied := filepath.Join(home, ".bashrc")
+	before, err := os.Stat(applied)
+	if err != nil {
+		t.Fatalf("stating applied file: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("second ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	after, err := os.Stat(applied)
+	if err != nil {
+		t.Fatalf("stating applied file after the second run: %v", err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Error("apply rewrote a file that already matched the repository")
+	}
+}
+
+// Covers a destination that exists but cannot be read: because it cannot be
+// compared it must be overwritten, otherwise a write-only file could never be
+// updated.
+func TestApplyUpdatesAWriteOnlyDestination(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions, so nothing is write-only")
+	}
+
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".wonly", "new = 1\n")
+
+	writeHomeFile(t, home, ".wonly", "old = 1\n")
+	destination := filepath.Join(home, ".wonly")
+	if err := os.Chmod(destination, 0o200); err != nil {
+		t.Fatalf("making the destination write-only: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(write-only destination) returned error: %v", err)
+	}
+
+	if err := os.Chmod(destination, 0o600); err != nil {
+		t.Fatalf("restoring read permission on the destination: %v", err)
+	}
+
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the updated destination: %v", err)
+	}
+	if want := "new = 1\n"; string(got) != want {
+		t.Errorf("destination content = %q, want it updated to %q", string(got), want)
+	}
+}
+
+// Pins the mode rules the plan writer must keep: the source mode applies when a
+// file is created, and an existing destination keeps the mode it already had.
+func TestApplyModeRules(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, "bin/tool", "#!/bin/sh\necho hi\n")
+	writeHomeFile(t, appDir, ".netrc", "machine a login b\n")
+
+	if err := os.Chmod(filepath.Join(appDir, "bin", "tool"), 0o755); err != nil {
+		t.Fatalf("making the source executable: %v", err)
+	}
+
+	private := filepath.Join(home, ".netrc")
+	if err := os.WriteFile(private, []byte("machine old login old\n"), 0o600); err != nil {
+		t.Fatalf("seeding private destination: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	created, err := os.Stat(filepath.Join(home, "bin", "tool"))
+	if err != nil {
+		t.Fatalf("stating created file: %v", err)
+	}
+	if got, want := created.Mode().Perm(), os.FileMode(0o755); got != want {
+		t.Errorf("created file mode = %v, want the source mode %v", got, want)
+	}
+
+	kept, err := os.Stat(private)
+	if err != nil {
+		t.Fatalf("stating existing destination: %v", err)
+	}
+	if got, want := kept.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("existing destination mode = %v, want it left at %v", got, want)
+	}
+
+	got, err := os.ReadFile(private)
+	if err != nil {
+		t.Fatalf("reading existing destination: %v", err)
+	}
+	if want := "machine a login b\n"; string(got) != want {
+		t.Errorf("existing destination content = %q, want it updated to %q", string(got), want)
+	}
+}
+
 func TestApplyReportsBrokenTemplateInsteadOfPanicking(t *testing.T) {
 	home, appDir := sandbox(t)
 	writeHomeFile(t, appDir, ".gitconfig", "{{ if }}\n")
@@ -126,6 +250,46 @@ func TestApplyReportsBrokenTemplateInsteadOfPanicking(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(err) {
 		t.Error("a file was written to the home directory for a broken template")
+	}
+}
+
+// Covers the error text of a template failure: it must name the
+// repository-relative file and never leak the absolute repository path.
+func TestApplyNamesTheRepositoryFileInTemplateErrors(t *testing.T) {
+	_, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".zz-broken", "{{ if }}\n")
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(broken template) = nil, want an error")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "`.zz-broken`") {
+		t.Errorf("error = %q, want it to name the repository file `.zz-broken`", message)
+	}
+	if strings.Contains(message, appDir) {
+		t.Errorf("error = %q, want it to omit the absolute repository path", message)
+	}
+}
+
+// Covers the error text of a destination that is a directory: it must still name
+// the repository-relative file.
+func TestApplyNamesTheRepositoryFileWhenTheDestinationIsADirectory(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".cfg", "theme = dark\n")
+
+	if err := os.MkdirAll(filepath.Join(home, ".cfg"), 0o755); err != nil {
+		t.Fatalf("creating a directory at the mirrored path: %v", err)
+	}
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(destination is a directory) = nil, want an error")
+	}
+
+	if message := err.Error(); !strings.Contains(message, "`.cfg`") {
+		t.Errorf("error = %q, want it to name the repository file `.cfg`", message)
 	}
 }
 

@@ -164,6 +164,28 @@ func TestResolveRejectsAbsolutePath(t *testing.T) {
 	}
 }
 
+// Covers the default layout, where the repository lives inside the home
+// directory: an absolute repository path must still be rejected instead of being
+// re-read as a path relative to the home directory.
+func TestResolveRejectsAbsoluteRepositoryPathInsideHome(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatalf("creating sandbox home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	appDir := fs.UserAppDir()
+	if appDir == "" {
+		t.Fatal("app directory could not be resolved")
+	}
+
+	if repoPath, homePath, err := Resolve(filepath.Join(appDir, ".gitconfig")); !errors.Is(err, ErrNotRelative) {
+		t.Errorf("Resolve(absolute repository path inside home) = (%q, %q, %v), want ErrNotRelative", repoPath, homePath, err)
+	}
+}
+
 func TestResolveInputAcceptsWhatTheUserTypes(t *testing.T) {
 	home, appDir := sandbox(t)
 
