@@ -78,6 +78,20 @@ func TestCleanExpandsTilde(t *testing.T) {
 	}
 }
 
+// Covers the R2-001 over-reach: only "~" alone or "~" followed by a separator
+// is a home prefix, so an entry literally named "~foo" keeps its name.
+func TestCleanKeepsLiteralTildeName(t *testing.T) {
+	sandbox(t)
+
+	got, err := Clean("~foo/.bashrc")
+	if err != nil {
+		t.Fatalf("Clean(literal tilde path) returned error: %v", err)
+	}
+	if want := filepath.Join("~foo", ".bashrc"); got != want {
+		t.Errorf("Clean(literal tilde path) = %q, want %q", got, want)
+	}
+}
+
 func TestCleanRejectsPathsOutsideHome(t *testing.T) {
 	sandbox(t)
 
@@ -263,5 +277,47 @@ func TestResolveAllowsSymlinkThatStaysInside(t *testing.T) {
 	}
 	if want := filepath.Join(home, ".config", "nvim", "init.lua"); homePath != want {
 		t.Errorf("home path = %q, want the logical %q", homePath, want)
+	}
+}
+
+// Covers the R4-001 regression: a command that only touches the repository side
+// must resolve it without validating the home mirror.
+func TestResolveRepoInputSkipsHomeContainment(t *testing.T) {
+	home, appDir := sandbox(t)
+	outside := t.TempDir()
+
+	if err := os.Symlink(outside, filepath.Join(home, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if _, _, err := ResolveInput(".config/newfile"); !errors.Is(err, ErrSymlinkEscape) {
+		t.Fatalf("ResolveInput(symlinked home parent) = %v, want ErrSymlinkEscape", err)
+	}
+
+	repoPath, err := ResolveRepoInput(".config/newfile")
+	if err != nil {
+		t.Fatalf("ResolveRepoInput(symlinked home parent) returned error: %v", err)
+	}
+	if want := filepath.Join(appDir, ".config", "newfile"); repoPath != want {
+		t.Errorf("repository path = %q, want %q", repoPath, want)
+	}
+}
+
+// Covers the R1-002 guard: the repository's own .git is metadata, while a
+// nested .git directory elsewhere still mirrors a home file.
+func TestIsRepoMetadata(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	cases := map[string]bool{
+		".git":                           true,
+		filepath.Join(".git", "config"):  true,
+		filepath.Join(".config", ".git"): false,
+		filepath.Join("gitconfig"):       false,
+	}
+
+	for rel, want := range cases {
+		if got := IsRepoMetadata(filepath.Join(appDir, rel)); got != want {
+			t.Errorf("IsRepoMetadata(%q) = %v, want %v", rel, got, want)
+		}
 	}
 }

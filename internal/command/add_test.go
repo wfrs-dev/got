@@ -1,10 +1,13 @@
 package command
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wfrs-dev/got/internal/paths"
 )
 
 func TestAddCreatesMissingFileInRepository(t *testing.T) {
@@ -87,6 +90,49 @@ func TestAddRejectsEscapePathAndWritesNothing(t *testing.T) {
 	outside := filepath.Join(filepath.Dir(filepath.Dir(appDir)), "escaped")
 	if _, err := os.Stat(outside); err == nil {
 		t.Errorf("AddCommand.Execute created %q outside the repository", outside)
+	}
+}
+
+// Covers the R4-001 regression: add writes only the repository side, so a home
+// parent that resolves outside the tree must not block it.
+func TestAddCreatesFileWhenHomeParentIsSymlinkedOutside(t *testing.T) {
+	home, appDir := sandbox(t)
+
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	cmd := AddCommand{path: ".config/newfile"}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("AddCommand.Execute(symlinked home parent) returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(appDir, ".config", "newfile")); err != nil {
+		t.Errorf("the file was not created in the repository: %v", err)
+	}
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("reading the link target: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("add wrote %d entries outside the home directory", len(entries))
+	}
+}
+
+// Covers the R1-002 sibling: add writes inside the repository, so it must refuse
+// the repository's own .git just as copy does.
+func TestAddRefusesRepositoryGitMetadata(t *testing.T) {
+	_, appDir := sandbox(t)
+
+	err := AddCommand{path: ".git/hooks/pre-push"}.Execute()
+	if !errors.Is(err, paths.ErrRepoMetadata) {
+		t.Fatalf("error = %v, want paths.ErrRepoMetadata", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(appDir, ".git", "hooks", "pre-push")); !os.IsNotExist(err) {
+		t.Error("add wrote inside the repository's own .git directory")
 	}
 }
 
