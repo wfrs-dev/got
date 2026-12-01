@@ -17,8 +17,6 @@ import (
 	"github.com/wfrs-dev/got/internal/tui"
 )
 
-var home = UserHomeDir()
-
 func Touch(name string) error {
 	if _, err := os.Stat(name); os.IsNotExist(err) {
 		file, err := os.Create(name)
@@ -64,7 +62,7 @@ func UserAppDir() string {
 		return ""
 	}
 
-	dir := filepath.Join(baseDir, "uchi")
+	dir := filepath.Join(baseDir, "got")
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return ""
@@ -182,10 +180,26 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	}
 
 	fmt.Println(
-		tui.Colorize("<blue> \uF0C5 %s \uF061 %s</>", strings.TrimPrefix(home, src), strings.TrimPrefix(home, dst)),
+		tui.Colorize("<blue> \uF0C5 %s \uF061 %s</>", PrettyPath(src), PrettyPath(dst)),
 	)
 
 	return out.Close()
+}
+
+// PrettyPath shortens a path inside the home directory to a "~/" form so a
+// progress line stays readable, and leaves any other path untouched.
+func PrettyPath(path string) string {
+	home := UserHomeDir()
+	if home == "" {
+		return path
+	}
+
+	rel, err := filepath.Rel(home, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+
+	return "~/" + filepath.ToSlash(rel)
 }
 
 func IsPlainText(sample []byte) bool {

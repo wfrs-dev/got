@@ -1,12 +1,12 @@
 package command
 
 import (
-	"errors"
 	"fmt"
-	"path/filepath"
+	"os"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
+	"github.com/wfrs-dev/got/internal/paths"
 )
 
 type CopyCommand struct {
@@ -37,24 +37,46 @@ func (c CopyCommand) IsUsed() bool {
 }
 
 func (c CopyCommand) Execute() error {
-	if c.path == "" {
-		return errors.New("path cannot be empty")
+	// copy moves data the other way: the home directory holds the live file and
+	// the repository receives the mirror.
+	repoPath, homePath, err := paths.ResolveInput(c.path)
+	if err != nil {
+		return fmt.Errorf("can't copy `%s`: %w", c.path, err)
 	}
 
-	home := fs.UserHomeDir()
-	app := fs.UserAppDir()
-
-	if home == "" {
-		return errors.New("$HOME directory not found")
+	// apply skips the repository's own `.git` while it walks; copy takes a
+	// single path, so the guard is explicit here. Overwriting `.git/config`
+	// would point the repository at a different remote or corrupt its state.
+	if paths.IsRepoMetadata(repoPath) {
+		return fmt.Errorf("can't copy `%s`: %w", c.path, paths.ErrRepoMetadata)
 	}
 
-	if app == "" {
-		return errors.New("APP_DIR not found")
+	inHome, err := fs.Exists(homePath)
+	if err != nil {
+		return fmt.Errorf("can't copy `%s`: %w", c.path, err)
+	}
+	if !inHome {
+		return fmt.Errorf("`%s` does not exist in the home directory, nothing to copy", c.path)
 	}
 
-	if ok, _ := fs.Exists(filepath.Join(app, c.path)); ok {
-		return fmt.Errorf("the `%s` route already exists in the repository, no action is taken", c.path)
+	inRepo, err := fs.Exists(repoPath)
+	if err != nil {
+		return fmt.Errorf("can't copy `%s`: %w", c.path, err)
+	}
+	if inRepo && !c.force {
+		return fmt.Errorf("the `%s` route already exists in the repository, use --force to overwrite it", c.path)
 	}
 
-	return fs.Copy(filepath.Join(home, c.path), filepath.Join(app, c.path))
+	// Replacing the destination has to break any hard link to it: a hard link
+	// shares its inode with a file outside the repository, so truncating it in
+	// place would write the home file's bytes into that outside file.
+	if c.force {
+		if info, err := os.Lstat(repoPath); err == nil && !info.IsDir() {
+			if err := os.Remove(repoPath); err != nil {
+				return fmt.Errorf("can't replace `%s`: %w", c.path, err)
+			}
+		}
+	}
+
+	return fs.Copy(homePath, repoPath)
 }

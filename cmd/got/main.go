@@ -17,6 +17,7 @@ func main() {
 	app.AddCommand(&command.AddCommand{})
 	app.AddCommand(&command.CopyCommand{})
 	app.AddCommand(&command.ApplyCommand{})
+	app.AddCommand(&command.RestoreCommand{})
 	app.Setup()
 
 	if err := app.Run(); err != nil {
