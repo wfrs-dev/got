@@ -85,7 +85,7 @@ func TestAddRejectsEscapePathAndWritesNothing(t *testing.T) {
 		t.Fatal("AddCommand.Execute(escape) = nil, want an error")
 	}
 
-	// The repository lives at <root>/data/uchi, so "../../escaped" would land at
+	// The repository lives at <root>/data/got, so "../../escaped" would land at
 	// <root>/escaped, outside both the repository and the home directory.
 	outside := filepath.Join(filepath.Dir(filepath.Dir(appDir)), "escaped")
 	if _, err := os.Stat(outside); err == nil {
