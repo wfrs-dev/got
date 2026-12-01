@@ -62,7 +62,7 @@ func UserAppDir() string {
 		return ""
 	}
 
-	dir := filepath.Join(baseDir, "uchi")
+	dir := filepath.Join(baseDir, "got")
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return ""
