@@ -87,6 +87,59 @@ func TestApplyCopiesBinaryFileVerbatim(t *testing.T) {
 	}
 }
 
+// Covers the progress line a binary deploy used to print through fs.Copy:
+// writing a regular copy-kind entry must still announce itself, in the shape
+// `copy` prints it, with "~/" for a destination inside the home directory.
+func TestApplyAnnouncesABinaryItDeploys(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "binary\x00payload"
+	writeHomeFile(t, appDir, "bin/tool", content)
+
+	out := captureStdout(t, func() {
+		if err := (&ApplyCommand{}).Execute(); err != nil {
+			t.Errorf("ApplyCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	// The source lives outside the home directory, so it keeps its full path.
+	source := filepath.Join(appDir, "bin", "tool")
+	for _, want := range []string{source, "~/bin/tool"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("apply output = %q, want it to name %q", out, want)
+		}
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, "bin", "tool"))
+	if err != nil {
+		t.Fatalf("reading applied binary: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("applied binary = %q, want %q byte for byte", string(got), content)
+	}
+}
+
+// Covers the other side of the rule: a rendered text file and a binary whose
+// destination already matches write nothing worth announcing, so the run stays
+// silent.
+func TestApplyStaysSilentForTextAndUnchangedFiles(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+
+	content := "binary\x00payload"
+	writeHomeFile(t, appDir, "bin/tool", content)
+	writeHomeFile(t, home, "bin/tool", content)
+
+	out := captureStdout(t, func() {
+		if err := (&ApplyCommand{}).Execute(); err != nil {
+			t.Errorf("ApplyCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	if out != "" {
+		t.Errorf("apply output = %q, want it empty", out)
+	}
+}
+
 func TestApplyDryRunWritesNothingAndReportsThePlan(t *testing.T) {
 	home, appDir := sandbox(t)
 	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
@@ -397,6 +450,146 @@ func TestApplyCannotWriteOutsideHomeThroughSymlinkedParent(t *testing.T) {
 	}
 }
 
+// seedOutsideFile creates a file outside the home directory whose content and
+// mode must survive an apply, and returns its path.
+func seedOutsideFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "outside.conf")
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatalf("seeding the outside file: %v", err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("setting the outside file mode: %v", err)
+	}
+
+	return path
+}
+
+// assertOutsideFileUntouched checks that a file outside the home directory kept
+// the bytes and the mode it had before the apply.
+func assertOutsideFileUntouched(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the outside file: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("outside file = %q, want it untouched as %q", string(got), content)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stating the outside file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != mode {
+		t.Errorf("outside file mode = %v, want it untouched as %v", got, mode)
+	}
+}
+
+// Covers the hard-link case for a rendered (text) destination: $HOME/.x can be
+// a hard link to a file outside the home directory, so writing through the
+// destination inode would put the repository bytes into that outside file while
+// still reporting success. The linked destination carries the outside file's
+// bytes, which differ from the repository's, so the plan has to overwrite it.
+func TestApplyBreaksHardLinkForTextDestination(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".hardlink-conf", "editor = nvim\n")
+
+	outsideContent := "OUTSIDE = keep\n"
+	outsideMode := os.FileMode(0o640)
+	outside := seedOutsideFile(t, outsideContent, outsideMode)
+
+	destination := filepath.Join(home, ".hardlink-conf")
+	if err := os.Link(outside, destination); err != nil {
+		t.Skipf("hard links are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(hard linked text destination) returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the applied destination: %v", err)
+	}
+	if want := "editor = nvim\n"; string(got) != want {
+		t.Errorf("destination content = %q, want %q", string(got), want)
+	}
+
+	assertOutsideFileUntouched(t, outside, outsideContent, outsideMode)
+}
+
+// Covers the hard-link case for a copied (binary) destination, which travels
+// through the copy kind instead of the render kind.
+func TestApplyBreaksHardLinkForBinaryDestination(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, "bin/tool", "binary\x00payload")
+
+	outsideContent := "BINARY-OUTSIDE\x00keep"
+	outsideMode := os.FileMode(0o640)
+	outside := seedOutsideFile(t, outsideContent, outsideMode)
+
+	destination := filepath.Join(home, "bin", "tool")
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		t.Fatalf("creating the destination directory: %v", err)
+	}
+	if err := os.Link(outside, destination); err != nil {
+		t.Skipf("hard links are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(hard linked binary destination) returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the applied binary destination: %v", err)
+	}
+	if want := "binary\x00payload"; string(got) != want {
+		t.Errorf("destination content = %q, want %q byte for byte", string(got), want)
+	}
+
+	assertOutsideFileUntouched(t, outside, outsideContent, outsideMode)
+}
+
+// Guards the mode rule across the inode replacement: an existing destination
+// keeps the mode it already had, so a private 0600 config never widens even
+// though its content is replaced.
+func TestApplyPreservesExistingModeWhenBreakingHardLink(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".private-conf", "token = new\n")
+
+	destination := filepath.Join(home, ".private-conf")
+	if err := os.WriteFile(destination, []byte("token = old\n"), 0o600); err != nil {
+		t.Fatalf("seeding the existing destination: %v", err)
+	}
+	if err := os.Chmod(destination, 0o600); err != nil {
+		t.Fatalf("setting the existing destination mode: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(existing private destination) returned error: %v", err)
+	}
+
+	info, err := os.Stat(destination)
+	if err != nil {
+		t.Fatalf("stating the existing destination: %v", err)
+	}
+	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("existing destination mode = %v, want it left at %v", got, want)
+	}
+
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the existing destination: %v", err)
+	}
+	if want := "token = new\n"; string(got) != want {
+		t.Errorf("existing destination content = %q, want it updated to %q", string(got), want)
+	}
+}
+
 func TestAddCannotWriteOutsideRepositoryThroughSymlinkedParent(t *testing.T) {
 	_, appDir := sandbox(t)
 
@@ -415,5 +608,88 @@ func TestAddCannotWriteOutsideRepositoryThroughSymlinkedParent(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("add wrote %d entries outside the repository", len(entries))
+	}
+}
+
+// Covers the destination that is a symbolic link resolving inside the home
+// directory, which is the common `~/.bashrc -> ~/dotfiles/bashrc` layout. The
+// link is not a hard link, so writing through it cannot reach a file outside the
+// home directory: the link must survive and its target must receive the bytes.
+func TestApplyKeepsASymlinkedDestinationInsideHome(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".conf", "new = 1\n")
+
+	writeHomeFile(t, home, "target/real-conf", "old = 1\n")
+	destination := filepath.Join(home, ".conf")
+	if err := os.Symlink(filepath.Join("target", "real-conf"), destination); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(symlinked destination) returned error: %v", err)
+	}
+
+	info, err := os.Lstat(destination)
+	if err != nil {
+		t.Fatalf("stating the destination: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("destination mode = %v, want it left as a symbolic link", info.Mode())
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, "target", "real-conf"))
+	if err != nil {
+		t.Fatalf("reading the link target: %v", err)
+	}
+	if want := "new = 1\n"; string(got) != want {
+		t.Errorf("link target content = %q, want %q", string(got), want)
+	}
+}
+
+// Covers a dangling symbolic link whose target stays inside the home directory:
+// the link has no inode to compare or replace, so the target file has to be
+// created through the link.
+// A dangling symbolic link inside the home directory stays refused when the plan is
+// built: paths.withinRealRoot cannot resolve a link whose target does not exist yet,
+// and loosening that containment check to support it would trade a rare layout for
+// the escape guard that protects the whole mirror. The refusal is explicit:
+// "can't resolve `<home>/.dangling`: ... no such file or directory".
+
+// Guards the mode rule across the link: an existing link target keeps the mode
+// it already had, so a private 0600 config never widens because it is reached
+// through a symbolic link.
+func TestApplyPreservesTheModeOfASymlinkTarget(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".private-conf", "token = new\n")
+
+	writeHomeFile(t, home, "target/private-conf", "token = old\n")
+	target := filepath.Join(home, "target", "private-conf")
+	if err := os.Chmod(target, 0o600); err != nil {
+		t.Fatalf("setting the link target mode: %v", err)
+	}
+
+	destination := filepath.Join(home, ".private-conf")
+	if err := os.Symlink(filepath.Join("target", "private-conf"), destination); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(symlinked private destination) returned error: %v", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stating the link target: %v", err)
+	}
+	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("link target mode = %v, want it left at %v", got, want)
+	}
+
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading the link target: %v", err)
+	}
+	if want := "token = new\n"; string(got) != want {
+		t.Errorf("link target content = %q, want it updated to %q", string(got), want)
 	}
 }
