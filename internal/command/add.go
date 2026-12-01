@@ -1,13 +1,13 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
+	"github.com/wfrs-dev/got/internal/paths"
 )
 
 type AddCommand struct {
@@ -35,30 +35,27 @@ func (c AddCommand) IsUsed() bool {
 }
 
 func (c AddCommand) Execute() error {
-	if c.path == "" {
-		return errors.New("filename cannot be empty")
+	// The repository mirrors the home directory, so the source side of the
+	// resolution is the file this command creates.
+	src, _, err := paths.ResolveInput(c.path)
+	if err != nil {
+		return fmt.Errorf("can't add `%s`: %w", c.path, err)
 	}
 
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return fmt.Errorf("can't add `%s`: AppDir is empty", c.path)
+	exists, err := fs.Exists(src)
+	if err != nil {
+		return fmt.Errorf("can't add `%s`: %w", c.path, err)
 	}
-
-	dest := filepath.Join(appDir, c.path)
-
-	dir := filepath.Dir(dest)
-	os.MkdirAll(dir, 0644)
-
-	if ok, err := fs.Exists(dest); !ok {
-		if err != nil {
-			return fmt.Errorf("the `%s` file could'n be created: %w", c.path, err)
-		}
-
+	if exists {
 		return fmt.Errorf("the file `%s` already exists, no action is taken", c.path)
 	}
 
-	if err := fs.Touch(dest); err != nil {
-		return fmt.Errorf("the `%s` file could'n be created: %w", c.path, err)
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		return fmt.Errorf("can't create the directory for `%s`: %w", c.path, err)
+	}
+
+	if err := fs.Touch(src); err != nil {
+		return fmt.Errorf("the `%s` file couldn't be created: %w", c.path, err)
 	}
 
 	return nil
