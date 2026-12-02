@@ -1,0 +1,360 @@
+package fs
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// sandbox holds the temporary directories a test points the environment at, so
+// nothing here ever reads or writes the real home directory.
+type sandbox struct {
+	root         string
+	home         string
+	data         string
+	localAppData string
+}
+
+// isolate points every environment variable the package reads at a fresh
+// temporary directory. The caller receives the paths it must resolve to.
+func isolate(t *testing.T) sandbox {
+	t.Helper()
+
+	root := t.TempDir()
+	env := sandbox{
+		root:         root,
+		home:         filepath.Join(root, "home"),
+		data:         filepath.Join(root, "data"),
+		localAppData: filepath.Join(root, "localappdata"),
+	}
+
+	for _, dir := range []string{env.home, env.data, env.localAppData} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("creating sandbox directory %q: %v", dir, err)
+		}
+	}
+
+	t.Setenv("HOME", env.home)
+	t.Setenv("XDG_DATA_HOME", env.data)
+	t.Setenv("LOCALAPPDATA", env.localAppData)
+
+	return env
+}
+
+// UserHomeDir answers with the home directory the environment names.
+func TestUserHomeDirResolvesTheHomeEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir reads USERPROFILE on windows, so HOME is only its fallback")
+	}
+
+	env := isolate(t)
+
+	if got := UserHomeDir(); got != env.home {
+		t.Errorf("UserHomeDir() = %q, want the sandbox home %q", got, env.home)
+	}
+}
+
+// UserAppDir lives in the platform's own data root, as a `got` directory below it.
+func TestUserAppDirResolvesThePlatformBaseAndCreatesIt(t *testing.T) {
+	env := isolate(t)
+
+	var want string
+	switch runtime.GOOS {
+	case "windows":
+		want = filepath.Join(env.localAppData, "got")
+	case "darwin":
+		want = filepath.Join(env.home, "Library", "Application Support", "got")
+	default:
+		want = filepath.Join(env.data, "got")
+	}
+
+	got := UserAppDir()
+	if got != want {
+		t.Fatalf("UserAppDir() = %q, want %q on %s", got, want, runtime.GOOS)
+	}
+
+	info, err := os.Stat(got)
+	if err != nil {
+		t.Fatalf("UserAppDir() did not create %q: %v", got, err)
+	}
+	if !info.IsDir() {
+		t.Errorf("UserAppDir() = %q, want a directory", got)
+	}
+}
+
+// Without XDG_DATA_HOME, a non-windows, non-darwin system falls back under the home directory.
+func TestUserAppDirFallsBackToTheHomeDataShare(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("this fallback only exists on the platforms that read XDG_DATA_HOME")
+	}
+
+	env := isolate(t)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	want := filepath.Join(env.home, ".local", "share", "got")
+	if got := UserAppDir(); got != want {
+		t.Errorf("UserAppDir() without XDG_DATA_HOME = %q, want %q", got, want)
+	}
+}
+
+// The one platform whose base can be empty answers empty instead of inventing a path.
+func TestUserAppDirReturnsEmptyWhenTheBaseIsMissing(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only windows derives its base from a single variable with no fallback")
+	}
+
+	isolate(t)
+	t.Setenv("LOCALAPPDATA", "")
+
+	if got := UserAppDir(); got != "" {
+		t.Errorf("UserAppDir() without LOCALAPPDATA = %q, want empty", got)
+	}
+}
+
+// A store directory that cannot be created answers empty rather than a dead path.
+func TestUserAppDirReturnsEmptyWhenTheDirectoryCannotBeCreated(t *testing.T) {
+	env := isolate(t)
+
+	blocker := filepath.Join(env.root, "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatalf("seeding blocker file: %v", err)
+	}
+
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("LOCALAPPDATA", blocker)
+	case "darwin":
+		t.Setenv("HOME", blocker)
+	default:
+		t.Setenv("XDG_DATA_HOME", blocker)
+	}
+
+	if got := UserAppDir(); got != "" {
+		t.Errorf("UserAppDir() under a file = %q, want empty", got)
+	}
+}
+
+// Exists answers presence, absence, and the directory-only variant.
+func TestExistsReportsPresenceAndAbsence(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("content\n"), 0o644); err != nil {
+		t.Fatalf("seeding file: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		checkDir bool
+		want     bool
+	}{
+		{name: "present file", path: file, want: true},
+		{name: "file asked as a directory", path: file, checkDir: true, want: false},
+		{name: "present directory", path: dir, checkDir: true, want: true},
+		{name: "missing path", path: filepath.Join(dir, "missing"), want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Exists(tc.path, tc.checkDir)
+			if err != nil {
+				t.Fatalf("Exists(%q, %v) returned error: %v", tc.path, tc.checkDir, err)
+			}
+			if got != tc.want {
+				t.Errorf("Exists(%q, %v) = %v, want %v", tc.path, tc.checkDir, got, tc.want)
+			}
+		})
+	}
+}
+
+// A stat failure that is not an absence is reported as an error, not as "missing".
+func TestExistsReportsAStatFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows does not deny access through directory permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permission bits this test relies on")
+	}
+
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatalf("creating locked directory: %v", err)
+	}
+
+	inside := filepath.Join(locked, "file.txt")
+	if err := os.WriteFile(inside, []byte("content\n"), 0o644); err != nil {
+		t.Fatalf("seeding inside the locked directory: %v", err)
+	}
+
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatalf("locking the directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	got, err := Exists(inside)
+	if err == nil {
+		t.Fatalf("Exists() inside an unreadable directory = %v, want an error", got)
+	}
+	if got {
+		t.Errorf("Exists() inside an unreadable directory = true, want false")
+	}
+}
+
+// Copy carries a file's bytes and its permission bits to the destination.
+func TestCopyCopiesFileContentAndMode(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	content := "line one\nline two\n"
+	if err := os.WriteFile(src, []byte(content), 0o640); err != nil {
+		t.Fatalf("seeding source file: %v", err)
+	}
+	if err := os.Chmod(src, 0o640); err != nil {
+		t.Fatalf("setting source mode: %v", err)
+	}
+
+	dst := filepath.Join(dir, "nested", "dst.txt")
+	if err := Copy(src, dst); err != nil {
+		t.Fatalf("Copy() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("reading the copy: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("copied content = %q, want %q", string(got), content)
+	}
+
+	info, err := os.Stat(dst)
+	if err != nil {
+		t.Fatalf("stating the copy: %v", err)
+	}
+	if want := os.FileMode(0o640); info.Mode().Perm() != want {
+		t.Errorf("copied file mode = %v, want %v", info.Mode().Perm(), want)
+	}
+}
+
+// Copy carries a whole tree, keeping each entry's bytes and mode.
+func TestCopyCopiesDirectoryTree(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
+		t.Fatalf("creating source tree: %v", err)
+	}
+
+	files := map[string]struct {
+		content string
+		mode    os.FileMode
+	}{
+		"top.txt":     {content: "top\n", mode: 0o644},
+		"sub/inner":   {content: "inner\n", mode: 0o600},
+		"sub/another": {content: "", mode: 0o644},
+	}
+	for rel, file := range files {
+		abs := filepath.Join(src, rel)
+		if err := os.WriteFile(abs, []byte(file.content), file.mode); err != nil {
+			t.Fatalf("seeding %q: %v", rel, err)
+		}
+		if err := os.Chmod(abs, file.mode); err != nil {
+			t.Fatalf("setting mode of %q: %v", rel, err)
+		}
+	}
+
+	dst := filepath.Join(dir, "dst")
+	if err := Copy(src, dst); err != nil {
+		t.Fatalf("Copy() returned error: %v", err)
+	}
+
+	for rel, file := range files {
+		abs := filepath.Join(dst, rel)
+		got, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("reading copy of %q: %v", rel, err)
+		}
+		if string(got) != file.content {
+			t.Errorf("copied content of %q = %q, want %q", rel, string(got), file.content)
+		}
+
+		info, err := os.Stat(abs)
+		if err != nil {
+			t.Fatalf("stating copy of %q: %v", rel, err)
+		}
+		if info.Mode().Perm() != file.mode {
+			t.Errorf("copied mode of %q = %v, want %v", rel, info.Mode().Perm(), file.mode)
+		}
+	}
+}
+
+// Touch creates a missing file and, on an existing one, only moves its timestamps.
+func TestTouchCreatesThenUpdatesModTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "touched")
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the path exists before the test: %v", err)
+	}
+
+	if err := Touch(path); err != nil {
+		t.Fatalf("Touch() on a missing file returned error: %v", err)
+	}
+
+	created, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Touch() did not create the file: %v", err)
+	}
+	if created.Size() != 0 {
+		t.Errorf("created file size = %d, want an empty file", created.Size())
+	}
+
+	content := "kept\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing content to touch: %v", err)
+	}
+
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatalf("setting an old timestamp: %v", err)
+	}
+
+	if err := Touch(path); err != nil {
+		t.Fatalf("Touch() on an existing file returned error: %v", err)
+	}
+
+	updated, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stating the touched file: %v", err)
+	}
+	if !updated.ModTime().After(old) {
+		t.Errorf("modification time = %v, want it updated past %v", updated.ModTime(), old)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the touched file: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("touched content = %q, want it unchanged as %q", string(got), content)
+	}
+}
+
+// PrettyPath keeps paths inside the home directory short and leaves the rest alone.
+func TestPrettyPathShortensOnlyPathsInsideHome(t *testing.T) {
+	env := isolate(t)
+
+	inside := filepath.Join(env.home, ".config", "nvim", "init.lua")
+	if got, want := PrettyPath(inside), "~/.config/nvim/init.lua"; got != want {
+		t.Errorf("PrettyPath(%q) = %q, want %q", inside, got, want)
+	}
+
+	outside := filepath.Join(env.root, "elsewhere", "file")
+	if got := PrettyPath(outside); got != outside {
+		t.Errorf("PrettyPath(%q) = %q, want it unchanged", outside, got)
+	}
+
+	if got := PrettyPath(env.home); !strings.HasPrefix(got, "~/") && got != "~" {
+		t.Errorf("PrettyPath(home) = %q, want a form relative to the home directory", got)
+	}
+}
