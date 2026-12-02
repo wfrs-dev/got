@@ -3,6 +3,7 @@ package command
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -379,7 +380,7 @@ func TestApplyRefusesADestinationAnotherEntryNeedsAsADirectory(t *testing.T) {
 	if err == nil {
 		t.Fatal("ApplyCommand.Execute() with a template claiming a directory = nil, want an error")
 	}
-	for _, want := range []string{"`foo.tmpl`", "`foo/.bashrc`"} {
+	for _, want := range []string{"`foo.tmpl`", "`" + filepath.Join("foo", ".bashrc") + "`"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %q, want it to name %s", err, want)
 		}
@@ -403,8 +404,10 @@ func TestApplyRefusesATemplateWhoseDestinationIsNotAFileName(t *testing.T) {
 			if err == nil {
 				t.Fatalf("ApplyCommand.Execute() with store entry %q = nil, want an error", rel)
 			}
-			if !strings.Contains(err.Error(), "`"+rel+"`") {
-				t.Errorf("error = %q, want it to name the store entry %q", err, rel)
+			// The walk hands back the platform's separators, and the message names
+			// the entry exactly as the walk saw it.
+			if want := "`" + filepath.FromSlash(rel) + "`"; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to name the store entry %s", err, want)
 			}
 			if entries, readErr := os.ReadDir(home); readErr == nil && len(entries) != 0 {
 				t.Errorf("the refused run wrote %v into the home directory", entries)
@@ -413,28 +416,37 @@ func TestApplyRefusesATemplateWhoseDestinationIsNotAFileName(t *testing.T) {
 	}
 }
 
-// A store entry's name is walked by the platform, so the separator it carries is
-// the platform's; both spellings mean the same thing and neither names a file
-// once the suffix is dropped.
-func TestNamesAFileHandlesBothSeparators(t *testing.T) {
+// The separator is the platform's, so the trailing-separator rule follows it, and
+// a backslash is only a separator where the platform says it is.
+func TestNamesAFileUsesThePlatformSeparator(t *testing.T) {
+	sep := string(filepath.Separator)
+
 	for _, tc := range []struct {
 		rel  string
 		want bool
 	}{
 		{rel: ".bashrc", want: true},
-		{rel: ".config/nvim/init.lua", want: true},
-		{rel: `.config\nvim\init.lua`, want: true},
 		{rel: ".tmpl", want: true},
-		{rel: "dir/.tmpl", want: true},
+		{rel: "dir" + sep + ".tmpl", want: true},
+		{rel: "dir" + sep + "sub" + sep + "conf", want: true},
 		{rel: "", want: false},
-		{rel: "dir/", want: false},
-		{rel: `dir\`, want: false},
+		{rel: "dir" + sep, want: false},
 		{rel: ".", want: false},
 		{rel: "..", want: false},
-		{rel: "dir/.", want: false},
+		{rel: "dir" + sep + ".", want: false},
 	} {
 		if got := namesAFile(tc.rel); got != tc.want {
 			t.Errorf("namesAFile(%q) = %v, want %v", tc.rel, got, tc.want)
+		}
+	}
+
+	// POSIX keeps a backslash as an ordinary byte of a name, so an entry that ends
+	// in one still names a file there and must not be refused.
+	if runtime.GOOS != "windows" {
+		for _, rel := range []string{"weird\\", "dir\\a"} {
+			if !namesAFile(rel) {
+				t.Errorf("namesAFile(%q) = false, want true on %s", rel, runtime.GOOS)
+			}
 		}
 	}
 }

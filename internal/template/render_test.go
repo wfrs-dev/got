@@ -275,6 +275,8 @@ func TestLoadDataRefusesAnUnreadableFile(t *testing.T) {
 			t.Fatal("LoadData(directory) = nil, want an error")
 		} else if !strings.Contains(err.Error(), path) {
 			t.Errorf("error = %q, want it to name %q", err, path)
+		} else if !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("error = %q, want it to refuse a path that is not a regular file before reading", err)
 		}
 	})
 
@@ -314,5 +316,30 @@ func TestLoadDataRefusesADanglingSymlink(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Errorf("error = %q, want it to name %q", err, path)
+	}
+}
+
+// A symbolic link to a regular file is a legitimate way to keep the data beside
+// the store, so following it stays allowed while the read is still gated on
+// reading a regular file.
+func TestLoadDataFollowsASymlinkToAFile(t *testing.T) {
+	dir := t.TempDir()
+	target := writeDataFile(t, dir, "theme: dark\n")
+	path := filepath.Join(dir, "template-data.yaml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	data, err := LoadData(path)
+
+	if err != nil {
+		t.Fatalf("LoadData(symlink to a data file) returned error: %v", err)
+	}
+	mapping, ok := data.(map[string]any)
+	if !ok {
+		t.Fatalf("LoadData(symlink to a data file) = %T, want map[string]any", data)
+	}
+	if got := mapping["theme"]; got != "dark" {
+		t.Errorf("theme = %v, want dark", got)
 	}
 }
