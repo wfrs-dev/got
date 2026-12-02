@@ -41,8 +41,18 @@ func (c EditCommand) Execute() error {
 		return err
 	}
 
-	return fs.Editor(path)
+	return openSelection(path, fs.Editor)
+}
 
+// openSelection opens the selected store file. A cancelled selection is not a
+// failure and must not reach the editor: the editor would start on an empty path.
+// The opener is a parameter so the decision can be exercised without a terminal.
+func openSelection(path string, open func(string) error) error {
+	if path == "" {
+		return nil
+	}
+
+	return open(path)
 }
 
 func (c EditCommand) IsUsed() bool {
@@ -72,7 +82,7 @@ func selectFile(rootDir string) (string, error) {
 	}
 
 	if len(files) == 0 {
-		return "", nil
+		return "", fmt.Errorf("the store at `%s` has no files to edit", rootDir)
 	}
 
 	idx, err := fuzzyfinder.Find(

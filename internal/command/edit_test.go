@@ -63,3 +63,41 @@ func TestBuildPreviewDoesNotMarkFileThatFitsTheSampleExactly(t *testing.T) {
 		t.Errorf("preview length = %d, want the whole %d-byte file", len(got), len(content))
 	}
 }
+
+// Cancelling the finder is not a failure, and it must not start an editor on an
+// empty path: the selection decides, so the opener is not reached at all.
+func TestOpenSelectionDoesNothingWithoutASelection(t *testing.T) {
+	opened := 0
+	open := func(string) error { opened++; return nil }
+
+	if err := openSelection("", open); err != nil {
+		t.Fatalf("openSelection(cancelled) = %v, want nil", err)
+	}
+	if opened != 0 {
+		t.Errorf("openSelection(cancelled) started the editor %d time(s), want 0", opened)
+	}
+}
+
+// A selection opens exactly the file that was chosen.
+func TestOpenSelectionOpensTheChosenFile(t *testing.T) {
+	var got []string
+	open := func(path string) error { got = append(got, path); return nil }
+
+	if err := openSelection("/store/.vimrc", open); err != nil {
+		t.Fatalf("openSelection(chosen file) = %v, want nil", err)
+	}
+	if len(got) != 1 || got[0] != "/store/.vimrc" {
+		t.Errorf("opened %v, want exactly [/store/.vimrc]", got)
+	}
+}
+
+// A store with nothing to edit says so instead of opening an editor on nothing.
+func TestSelectFileRefusesAnEmptyStore(t *testing.T) {
+	dir := t.TempDir()
+
+	if _, err := selectFile(dir); err == nil {
+		t.Fatal("selectFile(empty store) = nil, want an error naming the store")
+	} else if !strings.Contains(err.Error(), "no files") {
+		t.Errorf("error = %q, want it to say the store has no files to edit", err)
+	}
+}
