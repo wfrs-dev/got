@@ -39,8 +39,11 @@ S5. `apply`, `restore`, `status`, `diff` and the report formats keep their curre
 | T1 | S1 | worker: `internal/command/edit.go` | `71c3389` |
 | T2 | S2, S3 | worker: `cmd/got/main.go`, `internal/command/commander.go` | `71c3389` |
 | T3 | S4 | worker: `internal/fs/fs_test.go` | `9c3a126` |
+| T4 | S1 (same file) | parent: `internal/command/edit.go`, cancelled selection | `8cdd66b` |
 
-Slice boundary: two commits, 729 authored lines and 621 of them tests. T1 and T2 land
+Slice boundary: four commits, 791 authored lines and most of them tests. T4 is the second
+half of the `edit` defect class — cancelling the finder, or an empty store, started the
+editor on an empty path — found while reviewing the file for T1. T1 and T2 land
 together because both change what the CLI shows on failure, and the fs tests land alone
 because they change no code.
 
