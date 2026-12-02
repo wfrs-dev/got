@@ -73,17 +73,31 @@ func RenderFile(repoPath string, data any) ([]byte, error) {
 // Everything else that goes wrong names the file, since it is what the user has
 // to edit: an unreadable file, and content that is not a YAML mapping.
 func LoadData(path string) (any, error) {
-	source, err := os.ReadFile(path)
-	if errors.Is(err, iofs.ErrNotExist) {
+	info, err := os.Stat(path)
+	if err != nil {
 		// Nothing there is not an error, but something that exists and cannot be
 		// read is: a dangling symbolic link reports "not exist" as well, and
 		// treating it as absent would run every template with no data at all.
-		if _, linkErr := os.Lstat(path); linkErr == nil {
-			return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
+		if errors.Is(err, iofs.ErrNotExist) {
+			if _, linkErr := os.Lstat(path); linkErr == nil {
+				return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
+			}
+
+			return nil, nil
 		}
 
-		return nil, nil
+		return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
 	}
+
+	// A regular file is what carries the mapping. Anything else at this path is
+	// refused before the read: reading a directory fails anyway, but a FIFO would
+	// block and a device would not end, and a data file is neither. A symbolic
+	// link is followed, because keeping the data file somewhere else is fine.
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("template data `%s` is not a regular file", path)
+	}
+
+	source, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
 	}

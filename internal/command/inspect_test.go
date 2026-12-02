@@ -95,7 +95,7 @@ func TestStatusNamesTheStoreEntry(t *testing.T) {
 	})
 
 	want := strings.Join([]string{
-		"create      " + filepath.Join(home, ".config", "theme.conf") + "  <- .config/theme.conf.tmpl",
+		"create      " + filepath.Join(home, ".config", "theme.conf") + "  <- " + filepath.Join(".config", "theme.conf.tmpl"),
 		"create      " + filepath.Join(home, ".vimrc") + "  <- .vimrc",
 		"2 file(s): 2 to create, 0 to overwrite, 0 unchanged",
 		"",
