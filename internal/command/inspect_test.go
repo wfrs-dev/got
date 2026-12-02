@@ -2,7 +2,6 @@ package command
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -178,34 +177,14 @@ func TestDiffWritesNothing(t *testing.T) {
 	}
 }
 
-// gitDiffStore prepares a store that is a git repository with one uncommitted
-// change, and returns nothing; the tests run the command against it.
-func gitDiffStore(t *testing.T, appDir string) {
-	t.Helper()
-
-	git := func(args ...string) {
-		full := append([]string{"-C", appDir, "-c", "user.name=got", "-c", "user.email=got@example.com"}, args...)
-		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-
-	git("init", "--quiet")
-	git("add", ".")
-	git("commit", "--quiet", "-m", "seed")
-
-	writeHomeFile(t, appDir, ".vimrc", "set number\nset relativenumber\n")
-}
-
 // With --git the command runs `git diff` in the store, which is the only view
 // that shows the store's own uncommitted edits.
 func TestDiffGitRunsGitDiffInTheStore(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skipf("git is not available: %v", err)
-	}
+	requireGit(t)
 
 	_, appDir := seedMixedStore(t)
-	gitDiffStore(t, appDir)
+	committedStore(t, appDir, ".vimrc", "set number\n")
+	writeHomeFile(t, appDir, ".vimrc", "set number\nset relativenumber\n")
 
 	out := captureStdout(t, func() {
 		if err := (&DiffCommand{git: true}).Execute(); err != nil {
@@ -220,9 +199,7 @@ func TestDiffGitRunsGitDiffInTheStore(t *testing.T) {
 
 // A store that is not a git repository gets an explanation, not a raw git error.
 func TestDiffGitExplainsANonGitStore(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skipf("git is not available: %v", err)
-	}
+	requireGit(t)
 
 	_, _ = seedMixedStore(t)
 
