@@ -98,6 +98,12 @@ func newSnapshotRoot() (string, error) {
 // The path that is read is the one the write will replace, not the home path: a
 // destination reached through a symbolic link keeps the link, so the bytes that
 // change, and therefore the bytes a restore needs, belong to the link target.
+//
+// The name the snapshot is written under is the destination's, not the store
+// entry's, because a snapshot mirrors the home directory: restore maps every name
+// in it through the home side. A template stores its destination under
+// `destinationRel`, so `.bashrc.tmpl` is kept as `.bashrc` and a restore puts the
+// previous bytes back where they came from.
 func (e Entry) backUpTo(dir string) error {
 	source, err := e.destination()
 	if err != nil {
@@ -128,7 +134,7 @@ func (e Entry) backUpTo(dir string) error {
 		return fmt.Errorf("can't back up `%s`: %w", e.HomePath, err)
 	}
 
-	target := filepath.Join(dir, e.Rel)
+	target := filepath.Join(dir, destinationRel(e.Rel))
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("can't back up `%s`: %w", e.HomePath, err)
 	}

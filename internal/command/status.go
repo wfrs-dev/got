@@ -55,7 +55,7 @@ func buildReport() (Plan, error) {
 		return nil, errors.New("app directory not found")
 	}
 
-	return BuildPlan(appDir, nil)
+	return BuildStorePlan(appDir)
 }
 
 // countByAction is how many entries each action covers, for the summary line.

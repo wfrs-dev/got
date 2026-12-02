@@ -1,0 +1,366 @@
+package command
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Covers S1: the name decides, not the bytes. A store entry ending in `.tmpl`
+// is rendered and deployed without the suffix, wherever in the tree it lives.
+func TestApplyRendersSuffixedTemplatesAndDropsTheSuffix(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".config/foo/bar.conf.tmpl", "theme = dark\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	for _, tc := range []struct {
+		store string
+		dest  string
+		want  string
+	}{
+		{store: ".bashrc.tmpl", dest: ".bashrc", want: "export EDITOR=nvim\n"},
+		{store: ".config/foo/bar.conf.tmpl", dest: ".config/foo/bar.conf", want: "theme = dark\n"},
+	} {
+		got, err := os.ReadFile(filepath.Join(home, tc.dest))
+		if err != nil {
+			t.Fatalf("reading the destination of %q: %v", tc.store, err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("destination of %q = %q, want %q", tc.store, string(got), tc.want)
+		}
+
+		if _, err := os.Stat(filepath.Join(home, tc.store)); !os.IsNotExist(err) {
+			t.Errorf("store entry %q was mirrored with its suffix instead of dropped", tc.store)
+		}
+	}
+}
+
+// Covers S2: content no longer decides. A UTF-8 file that is not named `.tmpl`
+// reaches the home directory with its bytes untouched, `{{` included.
+func TestApplyCopiesTextThatIsNotNamedTemplateLiterally(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "note: {{.ThisIsCopiedNotRendered}}\n"
+
+	writeHomeFile(t, appDir, ".vimrc", content)
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".vimrc"))
+	if err != nil {
+		t.Fatalf("reading the copied file: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("copied content = %q, want it copied byte for byte as %q", string(got), content)
+	}
+}
+
+// Covers the other half of S2: a `.tmpl` file is rendered whatever its bytes
+// look like, so bytes that used to be sniffed as binary still go through the
+// template engine. The dry run is what shows which kind the plan chose.
+func TestApplyRendersASuffixedFileWhateverItsBytesLookLike(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "binary\x00payload"
+	writeHomeFile(t, appDir, "bin/tool.tmpl", content)
+
+	out := captureStdout(t, func() {
+		if err := (&ApplyCommand{dryRun: true}).Execute(); err != nil {
+			t.Errorf("ApplyCommand.Execute(dry-run) returned error: %v", err)
+		}
+	})
+
+	if want := "[dry-run] would render " + filepath.Join(home, "bin", "tool"); !strings.Contains(out, want) {
+		t.Errorf("dry run output = %q, want it to contain %q", out, want)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, "bin", "tool"))
+	if err != nil {
+		t.Fatalf("reading the rendered destination: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("rendered content = %q, want %q", string(got), content)
+	}
+}
+
+// Covers S6: a store entry and its template render to the same destination, so
+// the run is refused before any write and the message names both store entries.
+func TestApplyRefusesTwoEntriesThatWriteTheSameDestination(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=vi\n")
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(colliding destinations) = nil, want an error")
+	}
+
+	for _, want := range []string{"`.bashrc`", "`.bashrc.tmpl`"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %s", err, want)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
+		t.Error("apply wrote a colliding destination instead of refusing the whole run")
+	}
+	assertNoBackupSnapshot(t, appDir)
+}
+
+// Covers S7: status and diff answer with the entries apply would write, so a
+// suffixed store entry is reported at its destination while diff keeps naming
+// the store entry the user edits.
+func TestStatusAndDiffReportTheEntriesApplyWrites(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".vimrc.tmpl", "set number\n")
+	writeHomeFile(t, appDir, "bin/tool", "binary\x00payload")
+
+	statusOut := captureStdout(t, func() {
+		if err := (&StatusCommand{}).Execute(); err != nil {
+			t.Errorf("StatusCommand.Execute() returned error: %v", err)
+		}
+	})
+	diffOut := captureStdout(t, func() {
+		if err := (&DiffCommand{}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	destinations := []string{filepath.Join(home, ".vimrc"), filepath.Join(home, "bin", "tool")}
+	for _, dest := range destinations {
+		if !strings.Contains(statusOut, dest) {
+			t.Errorf("status output = %q, want it to name %q", statusOut, dest)
+		}
+		if !strings.Contains(diffOut, dest) {
+			t.Errorf("diff output = %q, want it to name %q", diffOut, dest)
+		}
+	}
+
+	if want := "2 file(s): 2 to create, 0 to overwrite, 0 unchanged"; !strings.Contains(statusOut, want) {
+		t.Errorf("status output = %q, want the summary %q", statusOut, want)
+	}
+
+	// diff names the store entry, which is the file the user edits.
+	if want := "  <- .vimrc.tmpl"; !strings.Contains(diffOut, want) {
+		t.Errorf("diff output = %q, want it to name the store entry %q", diffOut, want)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	for _, dest := range destinations {
+		if _, err := os.Stat(dest); err != nil {
+			t.Errorf("apply did not write %q that status and diff reported: %v", dest, err)
+		}
+	}
+}
+
+// Covers the other side of S7: a store all three commands read refuses all three
+// the same way, instead of letting a report describe a plan apply would reject.
+func TestStatusAndDiffRefuseAStoreWithCollidingDestinations(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, "foo", "plain\n")
+	writeHomeFile(t, appDir, "foo.tmpl", "templated\n")
+
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{name: "status", run: func() error { return (&StatusCommand{}).Execute() }},
+		{name: "diff", run: func() error { return (&DiffCommand{}).Execute() }},
+		{name: "apply", run: func() error { return (&ApplyCommand{}).Execute() }},
+	} {
+		var err error
+		captureStdout(t, func() { err = tc.run() })
+		if err == nil {
+			t.Fatalf("%s on a store with colliding destinations returned no error", tc.name)
+		}
+		for _, want := range []string{"`foo`", "`foo.tmpl`"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s error = %q, want it to name %s", tc.name, err, want)
+			}
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(home, "foo")); !os.IsNotExist(err) {
+		t.Error("a colliding store was written to the home directory")
+	}
+}
+
+// writeTemplateData seeds the store's template data file.
+func writeTemplateData(t *testing.T, appDir, content string) {
+	t.Helper()
+
+	writeHomeFile(t, appDir, filepath.Join(stateDirName, "template-data.yaml"), content)
+}
+
+// Covers S3: the data file inside the store is what templates read, and it is
+// never deployed because the state directory is already skipped.
+func TestApplyRendersTemplatesWithTheStoreDataFile(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeTemplateData(t, appDir, "theme: dark\neditor: nvim\n")
+	writeHomeFile(t, appDir, ".config/theme.conf.tmpl", "theme = {{.theme}}\neditor = {{.editor}}\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".config", "theme.conf"))
+	if err != nil {
+		t.Fatalf("reading the rendered destination: %v", err)
+	}
+	if want := "theme = dark\neditor = nvim\n"; string(got) != want {
+		t.Errorf("rendered content = %q, want %q", string(got), want)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, stateDirName)); !os.IsNotExist(err) {
+		t.Errorf("the store's state directory was deployed into the home directory")
+	}
+}
+
+// Covers the S3 promise that apply, status and diff all see the same data: a
+// template that needs a value must not fail a report, and the report must name
+// the destination the data renders into.
+func TestStatusAndDiffSeeTheSameTemplateData(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeTemplateData(t, appDir, "theme: dark\n")
+	writeHomeFile(t, appDir, ".config/theme.conf.tmpl", "theme = {{.theme}}\n")
+
+	dest := filepath.Join(home, ".config", "theme.conf")
+
+	statusOut := captureStdout(t, func() {
+		if err := (&StatusCommand{}).Execute(); err != nil {
+			t.Errorf("StatusCommand.Execute() returned error: %v", err)
+		}
+	})
+	diffOut := captureStdout(t, func() {
+		if err := (&DiffCommand{}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	if !strings.Contains(statusOut, dest) {
+		t.Errorf("status output = %q, want it to name %q", statusOut, dest)
+	}
+	if !strings.Contains(diffOut, dest) {
+		t.Errorf("diff output = %q, want it to name %q", diffOut, dest)
+	}
+}
+
+// Covers S4 from the command side: with no data file a template that needs a
+// value still refuses the whole run before the first write.
+func TestApplyRefusesATemplateThatNeedsAbsentData(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".aa-normal", "editor = nvim\n")
+	writeHomeFile(t, appDir, ".zz-needed.conf.tmpl", "email = {{.Email}}\n")
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(template needing absent data) = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "`.zz-needed.conf.tmpl`") {
+		t.Errorf("error = %q, want it to name the store entry", err)
+	}
+
+	for _, rel := range []string{".aa-normal", ".zz-needed.conf"} {
+		if _, err := os.Stat(filepath.Join(home, rel)); !os.IsNotExist(err) {
+			t.Errorf("apply wrote %q before refusing the run", rel)
+		}
+	}
+}
+
+// Covers the other half of S4: a literal `<no value>` in the text is ordinary
+// text and still reaches the home directory.
+func TestApplyKeepsALiteralPlaceholderInATemplate(t *testing.T) {
+	home, appDir := sandbox(t)
+	content := "note: text/template prints <no value> for missing keys\n"
+	writeHomeFile(t, appDir, ".vimrc.tmpl", content)
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".vimrc"))
+	if err != nil {
+		t.Fatalf("reading the applied file: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("applied content = %q, want the literal placeholder kept as %q", string(got), content)
+	}
+}
+
+// Covers S5: a data file that cannot be understood fails the whole plan, names
+// the file and leaves the home directory untouched.
+func TestApplyRefusesADataFileThatIsNotAMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "sequence", content: "- theme\n- editor\n"},
+		{name: "malformed", content: "theme: [unclosed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, appDir := sandbox(t)
+			writeTemplateData(t, appDir, tc.content)
+			writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
+
+			err := (&ApplyCommand{}).Execute()
+			if err == nil {
+				t.Fatal("ApplyCommand.Execute(bad data file) = nil, want an error")
+			}
+			if want := filepath.Join(appDir, stateDirName, "template-data.yaml"); !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to name %q", err, want)
+			}
+
+			if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
+				t.Error("apply wrote a file even though the data file could not be read")
+			}
+		})
+	}
+}
+
+// Covers the empty side of S5: a data file with no entries is the same as no
+// data file, so a template that needs nothing is applied.
+func TestApplyTreatsAnEmptyDataFileAsNoData(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeTemplateData(t, appDir, "")
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute(empty data file) returned error: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(home, ".bashrc"))
+	if err != nil {
+		t.Fatalf("reading the applied file: %v", err)
+	}
+	if want := "export EDITOR=nvim\n"; string(got) != want {
+		t.Errorf("applied content = %q, want %q", string(got), want)
+	}
+}
+
+// S1 leaves a store entry named only `.tmpl` without a destination name. The
+// refusal must name the entry the user can rename, not an empty path.
+func TestApplyRefusesATemplateWithNoNameLeft(t *testing.T) {
+	_, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".tmpl", "no destination\n")
+
+	err := (&ApplyCommand{}).Execute()
+
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute() with a store entry named only `.tmpl` = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "`.tmpl`") {
+		t.Errorf("error = %q, want it to name the store entry `.tmpl`", err)
+	}
+}

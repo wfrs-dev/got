@@ -294,3 +294,74 @@ func TestRestoreWritesNothingWhenItsSnapshotFails(t *testing.T) {
 		t.Errorf("file content = %q, want it left at %q", string(got), want)
 	}
 }
+
+// Covers the suffix rule across a backup: a snapshot mirrors the home directory,
+// so the previous content of a rendered destination has to come back at the
+// destination, not at the store entry's name. A snapshot written under the store
+// name would make restore create `~/.bashrc.tmpl` and leave `~/.bashrc` alone.
+func TestRestoreBringsBackWhatATemplateOverwrote(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
+
+	destination := filepath.Join(home, ".bashrc")
+	writeHomeFile(t, home, ".bashrc", "export EDITOR=vi\n")
+	if err := os.Chmod(destination, 0o600); err != nil {
+		t.Fatalf("making the destination private: %v", err)
+	}
+
+	if err := (&ApplyCommand{}).Execute(); err != nil {
+		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
+	}
+
+	applied, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the applied destination: %v", err)
+	}
+	if want := "export EDITOR=nvim\n"; string(applied) != want {
+		t.Fatalf("applied destination = %q, want the rendered content %q", string(applied), want)
+	}
+
+	if err := os.Chmod(destination, 0o644); err != nil {
+		t.Fatalf("widening the destination mode: %v", err)
+	}
+
+	before := snapshotDirs(t, appDir)
+	name := latestSnapshot(t, appDir)
+	if err := (&RestoreCommand{snapshot: name}).Execute(); err != nil {
+		t.Fatalf("RestoreCommand.Execute() returned error: %v", err)
+	}
+
+	restored, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("reading the restored destination: %v", err)
+	}
+	if want := "export EDITOR=vi\n"; string(restored) != want {
+		t.Errorf("restored content = %q, want the previous content %q", string(restored), want)
+	}
+
+	if _, err := os.Lstat(filepath.Join(home, ".bashrc.tmpl")); !os.IsNotExist(err) {
+		t.Error("restore created the store entry's name in the home directory instead of restoring the destination")
+	}
+
+	info, err := os.Stat(destination)
+	if err != nil {
+		t.Fatalf("stating the restored destination: %v", err)
+	}
+	if got, want := info.Mode().Perm(), os.FileMode(0o600); got != want {
+		t.Errorf("restored mode = %v, want the backed up mode %v", got, want)
+	}
+
+	// The restore is itself an overwrite, so its snapshot mirrors the home
+	// directory too: the content it replaced is kept under the destination name.
+	taken := newSnapshotAfter(t, appDir, before)
+	saved, err := os.ReadFile(filepath.Join(appDir, ".got", "backups", taken, ".bashrc"))
+	if err != nil {
+		t.Fatalf("reading the snapshot the restore took: %v", err)
+	}
+	if want := "export EDITOR=nvim\n"; string(saved) != want {
+		t.Errorf("snapshot taken by the restore = %q, want the content it replaced %q", string(saved), want)
+	}
+	if _, err := os.Lstat(filepath.Join(appDir, ".got", "backups", taken, ".bashrc.tmpl")); !os.IsNotExist(err) {
+		t.Error("the snapshot the restore took kept the store entry's name instead of the destination")
+	}
+}

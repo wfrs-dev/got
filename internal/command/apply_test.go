@@ -36,9 +36,9 @@ func captureStdout(t *testing.T, fn func()) string {
 	return <-done
 }
 
-func TestApplyRendersTextFileIntoHomeMirror(t *testing.T) {
+func TestApplyRendersTemplateIntoHomeMirror(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
 
 	cmd := ApplyCommand{}
 	if err := cmd.Execute(); err != nil {
@@ -123,7 +123,7 @@ func TestApplyAnnouncesABinaryItDeploys(t *testing.T) {
 // silent.
 func TestApplyStaysSilentForTextAndUnchangedFiles(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
 
 	content := "binary\x00payload"
 	writeHomeFile(t, appDir, "bin/tool", content)
@@ -142,7 +142,7 @@ func TestApplyStaysSilentForTextAndUnchangedFiles(t *testing.T) {
 
 func TestApplyDryRunWritesNothingAndReportsThePlan(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".bashrc", "export EDITOR=nvim\n")
+	writeHomeFile(t, appDir, ".bashrc.tmpl", "export EDITOR=nvim\n")
 	writeHomeFile(t, appDir, "bin/tool", "binary\x00payload")
 
 	cmd := ApplyCommand{dryRun: true}
@@ -173,7 +173,7 @@ func TestApplyDryRunWritesNothingAndReportsThePlan(t *testing.T) {
 func TestApplyWritesNothingWhenAnyTemplateFails(t *testing.T) {
 	home, appDir := sandbox(t)
 	writeHomeFile(t, appDir, ".aa-normal", "editor = nvim\n")
-	writeHomeFile(t, appDir, ".zz-broken", "{{ if }}\n")
+	writeHomeFile(t, appDir, ".zz-broken.tmpl", "{{ if }}\n")
 
 	if err := (&ApplyCommand{}).Execute(); err == nil {
 		t.Fatal("ApplyCommand.Execute(broken template) = nil, want an error")
@@ -294,7 +294,7 @@ func TestApplyModeRules(t *testing.T) {
 
 func TestApplyReportsBrokenTemplateInsteadOfPanicking(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".gitconfig", "{{ if }}\n")
+	writeHomeFile(t, appDir, ".gitconfig.tmpl", "{{ if }}\n")
 
 	cmd := ApplyCommand{}
 	if err := cmd.Execute(); err == nil {
@@ -310,7 +310,7 @@ func TestApplyReportsBrokenTemplateInsteadOfPanicking(t *testing.T) {
 // repository-relative file and never leak the absolute repository path.
 func TestApplyNamesTheRepositoryFileInTemplateErrors(t *testing.T) {
 	_, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".zz-broken", "{{ if }}\n")
+	writeHomeFile(t, appDir, ".zz-broken.tmpl", "{{ if }}\n")
 
 	err := (&ApplyCommand{}).Execute()
 	if err == nil {
@@ -318,8 +318,8 @@ func TestApplyNamesTheRepositoryFileInTemplateErrors(t *testing.T) {
 	}
 
 	message := err.Error()
-	if !strings.Contains(message, "`.zz-broken`") {
-		t.Errorf("error = %q, want it to name the repository file `.zz-broken`", message)
+	if !strings.Contains(message, "`.zz-broken.tmpl`") {
+		t.Errorf("error = %q, want it to name the repository file `.zz-broken.tmpl`", message)
 	}
 	if strings.Contains(message, appDir) {
 		t.Errorf("error = %q, want it to omit the absolute repository path", message)
@@ -361,7 +361,7 @@ func TestApplyReportsNothingToDoOnEmptyRepository(t *testing.T) {
 
 func TestApplyDoesNotOverwriteHomeWithPlaceholderForMissingData(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".gitconfig", "email = {{.Email}}\n")
+	writeHomeFile(t, appDir, ".gitconfig.tmpl", "email = {{.Email}}\n")
 	writeHomeFile(t, home, ".gitconfig", "email = real@example.com\n")
 
 	cmd := ApplyCommand{}
@@ -495,7 +495,7 @@ func assertOutsideFileUntouched(t *testing.T, path, content string, mode os.File
 // bytes, which differ from the repository's, so the plan has to overwrite it.
 func TestApplyBreaksHardLinkForTextDestination(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".hardlink-conf", "editor = nvim\n")
+	writeHomeFile(t, appDir, ".hardlink-conf.tmpl", "editor = nvim\n")
 
 	outsideContent := "OUTSIDE = keep\n"
 	outsideMode := os.FileMode(0o640)
@@ -732,23 +732,30 @@ func assertNoBackupSnapshot(t *testing.T, appDir string) {
 func TestApplyBacksUpTheFileItOverwrites(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		rel     string
+		store   string
+		dest    string
 		old     string
 		current string
 	}{
-		{name: "rendered text", rel: ".bashrc", old: "export EDITOR=vi\n", current: "export EDITOR=nvim\n"},
-		{name: "copied binary", rel: "bin/tool", old: "old\x00payload", current: "new\x00payload"},
+		{
+			name:    "rendered text",
+			store:   ".bashrc.tmpl",
+			dest:    ".bashrc",
+			old:     "export EDITOR=vi\n",
+			current: "export EDITOR=nvim\n",
+		},
+		{name: "copied binary", store: "bin/tool", dest: "bin/tool", old: "old\x00payload", current: "new\x00payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, appDir := sandbox(t)
-			writeHomeFile(t, appDir, tc.rel, tc.current)
-			writeHomeFile(t, home, tc.rel, tc.old)
+			writeHomeFile(t, appDir, tc.store, tc.current)
+			writeHomeFile(t, home, tc.dest, tc.old)
 
 			if err := (&ApplyCommand{}).Execute(); err != nil {
 				t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
 			}
 
-			applied, err := os.ReadFile(filepath.Join(home, tc.rel))
+			applied, err := os.ReadFile(filepath.Join(home, tc.dest))
 			if err != nil {
 				t.Fatalf("reading the applied destination: %v", err)
 			}
@@ -756,7 +763,7 @@ func TestApplyBacksUpTheFileItOverwrites(t *testing.T) {
 				t.Errorf("destination content = %q, want %q", string(applied), tc.current)
 			}
 
-			backed, err := os.ReadFile(filepath.Join(snapshotDir(t, appDir), tc.rel))
+			backed, err := os.ReadFile(filepath.Join(snapshotDir(t, appDir), tc.dest))
 			if err != nil {
 				t.Fatalf("reading the backup: %v", err)
 			}

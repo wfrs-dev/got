@@ -217,7 +217,7 @@ func TestDiffGitExplainsANonGitStore(t *testing.T) {
 // apply would refuse.
 func TestStatusRefusesAStoreThatCannotBeRendered(t *testing.T) {
 	home, appDir := sandbox(t)
-	writeHomeFile(t, appDir, ".gitconfig", "{{ if }}\n")
+	writeHomeFile(t, appDir, ".gitconfig.tmpl", "{{ if }}\n")
 	writeHomeFile(t, home, ".bashrc", "export EDITOR=vi\n")
 
 	for _, tc := range []struct {
