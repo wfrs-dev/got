@@ -364,3 +364,51 @@ func TestApplyRefusesATemplateWithNoNameLeft(t *testing.T) {
 		t.Errorf("error = %q, want it to name the store entry `.tmpl`", err)
 	}
 }
+
+// S6 covers one destination reached twice; a suffix can also make a template
+// claim the path another entry needs as a directory. Baseline was valid (the
+// template deployed as `.foo.tmpl`), so accepting it writes `~/.foo` as a file
+// and only then fails on `~/.foo/.bashrc`, leaving the home directory changed.
+func TestApplyRefusesADestinationAnotherEntryNeedsAsADirectory(t *testing.T) {
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, "foo.tmpl", "rendered\n")
+	writeHomeFile(t, appDir, "foo/.bashrc", "export A=1\n")
+
+	err := (&ApplyCommand{}).Execute()
+
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute() with a template claiming a directory = nil, want an error")
+	}
+	for _, want := range []string{"`foo.tmpl`", "`foo/.bashrc`"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %s", err, want)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(home, "foo")); !os.IsNotExist(statErr) {
+		t.Errorf("the refused run wrote %q into the home directory", "foo")
+	}
+}
+
+// S1 drops the suffix, and what is left has to name a file: `dir/.tmpl` leaves a
+// trailing separator and `..tmpl` leaves a dot, and neither may become a regular
+// file where a directory belongs.
+func TestApplyRefusesATemplateWhoseDestinationIsNotAFileName(t *testing.T) {
+	for _, rel := range []string{"dir/.tmpl", "..tmpl", "dir/..tmpl"} {
+		t.Run(rel, func(t *testing.T) {
+			home, appDir := sandbox(t)
+			writeHomeFile(t, appDir, rel, "no name\n")
+
+			err := (&ApplyCommand{}).Execute()
+
+			if err == nil {
+				t.Fatalf("ApplyCommand.Execute() with store entry %q = nil, want an error", rel)
+			}
+			if !strings.Contains(err.Error(), "`"+rel+"`") {
+				t.Errorf("error = %q, want it to name the store entry %q", err, rel)
+			}
+			if entries, readErr := os.ReadDir(home); readErr == nil && len(entries) != 0 {
+				t.Errorf("the refused run wrote %v into the home directory", entries)
+			}
+		})
+	}
+}

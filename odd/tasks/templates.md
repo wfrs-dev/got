@@ -105,3 +105,21 @@ flagged that excluding the whole `.got` made `.got/template-data.yaml` un-addabl
 (`git add` refuses it without `-f`). That is S8 and the reason it exists. Also
 verified: `go mod verify`, `GOFLAGS=-mod=mod GOPROXY=off go build ./...`, and an
 isolated `HOME` end-to-end run of `apply`/`status`/`diff`/second `apply`/`restore`.
+
+L7 (2026-12-02, native review `review-075d39d408536818`, tier high, state
+`correction_required`): three CRITICAL findings, all `introduced`, all real and
+reproduced by the parent before fixing. `checkDestinations` compared destination
+strings for equality only, so `foo.tmpl` plus `foo/.bashrc` was accepted and the
+run wrote `~/.foo` as a file and then failed on `~/.foo/.bashrc`, leaving the home
+directory half applied; and the empty-name guard only caught a whole path that
+became empty, so `dir/.tmpl` (destination `~/.dir`) was accepted. The plan now
+refuses a destination that another entry needs as a directory, and a destination
+that no longer names a file (`dir/.tmpl`, `..tmpl`, `dir/..tmpl`), naming the store
+entries in both cases.
+
+The correction plan could not be submitted: bound STATUS offers the
+`correction_plan_required` collect binding, and `gentle_review_capture` rejects it
+as "collectBinding is missing or stale for current STATUS" in all three shapes the
+tool documents as acceptable (the inner serialized string, the inner object, and
+the `collectBinding` wrapper). Three attempts, no retry after that; the lineage is
+left in `correction_required` and the receipt for this candidate is not obtained.

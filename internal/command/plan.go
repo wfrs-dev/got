@@ -7,6 +7,7 @@ import (
 	"io"
 	iofs "io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -66,6 +67,20 @@ func isTemplate(rel string) bool {
 // `.config/foo/bar.conf.tmpl` on `.config/foo/bar.conf`.
 func destinationRel(rel string) string {
 	return strings.TrimSuffix(rel, templateSuffix)
+}
+
+// namesAFile reports whether rel still ends in a path element that can name a
+// file. Dropping the suffix from `dir/.tmpl` leaves a trailing separator, and
+// from `..tmpl` a single dot: neither names a file, and writing either would put
+// a regular file where a directory belongs.
+func namesAFile(rel string) bool {
+	if rel == "" || strings.HasSuffix(rel, "/") {
+		return false
+	}
+
+	base := path.Base(rel)
+
+	return base != "." && base != ".."
 }
 
 func (k Kind) String() string {
@@ -211,6 +226,24 @@ func (p Plan) checkDestinations() error {
 		owner[entry.HomePath] = entry.Rel
 	}
 
+	// Two destinations can also collide as a parent and its child: a template
+	// `foo.tmpl` would write `~/.foo` as a file while `foo/.bashrc` needs `~/.foo`
+	// to be a directory. A run that writes the file first and then fails on the
+	// child leaves the home directory half applied, so this is refused as well.
+	// The plan is ordered, so the first conflict named is always the same one.
+	for _, entry := range p {
+		for parent := filepath.Dir(entry.HomePath); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if other, ok := owner[parent]; ok {
+				return fmt.Errorf(
+					"`%s` writes `%s` as a file while `%s` needs it to be a directory",
+					other,
+					parent,
+					entry.Rel,
+				)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -242,9 +275,9 @@ func buildEntry(rel string, data any) (Entry, error) {
 	// name and destination name differ by the suffix: the repository side keeps
 	// the entry the user edits, and the home side is where its bytes land.
 	destRel := destinationRel(rel)
-	if destRel == "" {
+	if !namesAFile(destRel) {
 		return Entry{}, fmt.Errorf(
-			"store entry `%s` has no name left once the template suffix is dropped",
+			"store entry `%s` has no file name left once the template suffix is dropped",
 			rel,
 		)
 	}
