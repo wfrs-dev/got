@@ -204,3 +204,54 @@ func TestDiffGitShowsStagedChangesWithoutCommits(t *testing.T) {
 		t.Errorf("diff --git output = %q, want the staged file of a store without commits to be shown", out)
 	}
 }
+
+// Staging is not the end of the story: a store without commits can hold an edit
+// that came after the staged bytes, and that edit was the whole point of the
+// report. Comparing the index alone printed the stale staged snapshot instead.
+func TestDiffGitShowsAnEditMadeAfterStagingWithoutCommits(t *testing.T) {
+	requireGit(t)
+
+	_, appDir := sandbox(t)
+	isolateGitConfig(t)
+	writeHomeFile(t, appDir, ".vimrc", "set number\n")
+	gitIn(t, appDir, "init", "--quiet")
+	gitIn(t, appDir, "add", ".vimrc")
+
+	writeHomeFile(t, appDir, ".vimrc", "set number\nset relativenumber\n")
+
+	out := captureStdout(t, func() {
+		if err := (&DiffCommand{git: true}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute(--git) on a store without commits returned error: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "+set relativenumber") {
+		t.Errorf("diff --git output = %q, want the edit made after staging", out)
+	}
+}
+
+// A staged file that is gone from the working tree is not an addition: comparing
+// the index to the empty tree reported it as new even though it no longer exists.
+func TestDiffGitDoesNotReportADeletedStagedFileWithoutCommits(t *testing.T) {
+	requireGit(t)
+
+	_, appDir := sandbox(t)
+	isolateGitConfig(t)
+	writeHomeFile(t, appDir, ".bashrc", "export A=1\n")
+	gitIn(t, appDir, "init", "--quiet")
+	gitIn(t, appDir, "add", ".bashrc")
+
+	if err := os.Remove(filepath.Join(appDir, ".bashrc")); err != nil {
+		t.Fatalf("removing the staged file from the working tree: %v", err)
+	}
+
+	out := captureStdout(t, func() {
+		if err := (&DiffCommand{git: true}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute(--git) on a store without commits returned error: %v", err)
+		}
+	})
+
+	if strings.Contains(out, "+export A=1") {
+		t.Errorf("diff --git output = %q, want nothing about a file that is gone from the working tree", out)
+	}
+}
