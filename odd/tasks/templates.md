@@ -137,3 +137,18 @@ as "collectBinding is missing or stale for current STATUS" in all three shapes t
 tool documents as acceptable (the inner serialized string, the inner object, and
 the `collectBinding` wrapper). Three attempts, no retry after that; the lineage is
 left in `correction_required` and the receipt for this candidate is not obtained.
+
+L9 (2026-12-02, native review `review-bf558a940b18ba69`, tier high, **approved**,
+authority burned, four lenses): the corrected range closed without a correction.
+Two rounds of findings are fixed in code and each one has its test: the `status`
+naming, the narrowed exclusion, the destination that must name a file, the
+parent/child conflict, both path separators, the dangling data link and the
+case-folded collision (S9). Eight advisories came back non-blocking; one, the
+multi-document YAML read, was refuted by the refuter. The rest are follow-ups:
+`lastPathElement` treats a backslash as a separator even on POSIX, where it is a
+legal filename byte, so such an entry is refused although it is valid; several new
+test assertions hardcode `/` and Unix permission semantics and would fail on
+Windows; `replaceExcludeRule` repeats the spellings `hasExcludeRule` already
+matches; `BuildPlan` stays exported beside `BuildStorePlan`, so a future command
+can bypass the data file; and `LoadData` reads the data path without requiring a
+regular file, so a device or FIFO at that name would block or exhaust memory.
