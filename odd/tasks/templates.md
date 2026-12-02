@@ -35,6 +35,11 @@ S6. Two store entries that would write the same destination (`.bashrc` and
 S7. `status` and `diff` report exactly the entries `apply` would write, so both
     build the same plan and a refused store is refused by all three.
 
+S8. The store's own `.git/info/exclude` keeps only the snapshot directory out of
+    the store's `git status` (`.got/backups/`), so the data file at
+    `.got/template-data.yaml` stays visible and the user can commit it like any
+    other file of the store.
+
 ## Out of scope
 
 - System facts (hostname, user, home) as implicit fields: the data file is the only
@@ -49,9 +54,13 @@ S7. `status` and `diff` report exactly the entries `apply` would write, so both
 |---|---|---|---|
 | T1 | S1, S2, S6, S7 | worker: `internal/command`, suffix rule and duplicate refusal | `4d04c86` |
 | T2 | S3, S4, S5 | worker: `internal/template` + `go.mod`, YAML data | `4d04c86` |
-| T3 | S1–S7 docs | worker: `README.md`, `doc/templates.md` | `4d04c86`+next |
+| T3 | S1–S7 docs | worker: `README.md`, `doc/templates.md` | `424b43e` |
+| T4 | S1 (status naming) | worker: `internal/command/status.go` + tests | `3351612` |
+| T5 | S8 | worker: `internal/command/exclude.go` + tests, docs | `3351612` |
 
-Slice boundary: T1 and T2 landed as one commit (`4d04c86`, 862 authored lines)
+Slice boundary: T4 and T5 are the follow-up the independent verification produced
+(L6), so this feature is one code commit, one docs commit and one fix commit, 1665
+authored lines in total. T1 and T2 landed together (`4d04c86`, 862 authored lines)
 because the rule and the data it renders with meet in the same function, and the
 tests interleave by design; splitting them by hunk would leave a commit that does
 not compile. T3 is documentation only and lands on its own.
@@ -84,7 +93,15 @@ snapshot names through `paths.ResolveHome`, so restoring a rendered file put the
 bytes at `~/.bashrc.tmpl` and left `~/.bashrc` holding the new ones. Approved route
 (a): the snapshot mirrors the home directory, plus a restore round-trip test.
 
-L5 (2026-12-02, follow-up not in this feature's scope): with no data, a missing value
-used inside a control action does not fail the run, because only a `<no value>` that
-reaches the output marks a failure; `{{if .dark}}` therefore takes its true branch.
-S4 as written covers output only, so this is a separate decision.
+L5 (2026-12-02, recorded not-a-defect): with no data, a missing value used inside a
+control action does not fail the run and makes the condition false —
+`{{if .dark}}on{{else}}off{{end}}` renders `off`. Only a `<no value>` that reaches
+the output marks a failure, which is what S4 requires; there is nothing to fix.
+
+L6 (2026-12-02, verification): the independent verifier passed S1-S7 on everything
+except `status`, which printed only the destination and never the store entry (S1's
+last clause, and two sentences of README and doc/templates.md promised it), and
+flagged that excluding the whole `.got` made `.got/template-data.yaml` un-addable
+(`git add` refuses it without `-f`). That is S8 and the reason it exists. Also
+verified: `go mod verify`, `GOFLAGS=-mod=mod GOPROXY=off go build ./...`, and an
+isolated `HOME` end-to-end run of `apply`/`status`/`diff`/second `apply`/`restore`.
