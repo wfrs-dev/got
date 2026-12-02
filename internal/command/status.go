@@ -39,7 +39,10 @@ func (c StatusCommand) Execute() error {
 
 	create, overwrite, identical := plan.countByAction()
 	for _, entry := range plan {
-		fmt.Printf("%-11s %s\n", entry.Action.String(), entry.HomePath)
+		// The store entry is named because that is the file the user edits; the
+		// home path is what apply would touch. diff uses the same line so a
+		// template's own name, which never reaches $HOME, stays visible.
+		fmt.Printf("%-11s %s  <- %s\n", entry.Action.String(), entry.HomePath, entry.Rel)
 	}
 	fmt.Printf("%d file(s): %d to create, %d to overwrite, %d unchanged\n", len(plan), create, overwrite, identical)
 

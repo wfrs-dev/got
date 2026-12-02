@@ -31,8 +31,9 @@ got restore                     # list the snapshots apply has taken
 The store mirrors the home directory positionally: `.config/nvim/init.lua` in the
 store becomes `~/.config/nvim/init.lua`. `apply` skips the store's own top-level
 `.git` and `.got`, and deploys a nested `.git` like any other entry. `got` also
-adds `.got/` to the store's `.git/info/exclude`, so snapshots never show up as
-untracked files in a store that tracks its own dotfiles.
+adds `.got/backups/` to the store's `.git/info/exclude`, so snapshots never show
+up as untracked files in a store that tracks its own dotfiles, while
+`.got/template-data.yaml` stays a file you can commit.
 
 Every `<path>` on the command line is relative to the home directory, and `~` is
 accepted in either spelling.
@@ -94,6 +95,8 @@ file is copied as it is.
 
 The values a template reads come from `.got/template-data.yaml` in the store, a
 YAML file you keep by hand. It is never deployed, because `apply` skips `.got`.
+Only `.got/backups/` is kept out of the store's git, so you commit
+`.got/template-data.yaml` with the rest of the store like any other file.
 
 Store file `.bashrc.tmpl`:
 
@@ -150,7 +153,9 @@ back is all it takes.
 - [ ] `got apply --dry-run` lists what would change and writes nothing.
 - [ ] A second `got apply` prints nothing at all, because the files already match.
 - [ ] `got restore` lists the snapshot the first apply took.
-- [ ] `git -C <store> status` shows no `.got/` entries.
+- [ ] `git -C <store> status` shows no `.got/backups/` entries; an untracked
+      `.got/template-data.yaml` is the data file you keep, so it is expected to
+      show until you commit it.
 
 ## Not there yet
 

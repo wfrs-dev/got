@@ -78,6 +78,34 @@ func TestStatusReportsEveryAction(t *testing.T) {
 	}
 }
 
+// status names the store entry beside the destination, as diff already does: a
+// store entry whose name never reaches $HOME, such as .config/theme.conf.tmpl,
+// is the file the user edits, so it has to appear in the report.
+func TestStatusNamesTheStoreEntry(t *testing.T) {
+	home, appDir := sandbox(t)
+
+	writeHomeFile(t, appDir, ".config/theme.conf.tmpl", "theme: {{.theme}}\n")
+	writeHomeFile(t, appDir, ".vimrc", "set number\n")
+	writeHomeFile(t, appDir, filepath.Join(stateDirName, templateDataFile), "theme: dark\n")
+
+	out := captureStdout(t, func() {
+		if err := (&StatusCommand{}).Execute(); err != nil {
+			t.Errorf("StatusCommand.Execute() returned error: %v", err)
+		}
+	})
+
+	want := strings.Join([]string{
+		"create      " + filepath.Join(home, ".config", "theme.conf") + "  <- .config/theme.conf.tmpl",
+		"create      " + filepath.Join(home, ".vimrc") + "  <- .vimrc",
+		"2 file(s): 2 to create, 0 to overwrite, 0 unchanged",
+		"",
+	}, "\n")
+
+	if out != want {
+		t.Errorf("status output = %q, want exactly %q", out, want)
+	}
+}
+
 // status is read-only: it reports and writes nothing, not even a backup.
 func TestStatusWritesNothing(t *testing.T) {
 	home, appDir := seedMixedStore(t)
