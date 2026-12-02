@@ -7,6 +7,17 @@ import (
 	"github.com/integrii/flaggy"
 )
 
+// UsageError reports that the invocation itself was wrong -- the subcommand is
+// unknown or missing -- as opposed to a command that ran and failed. The caller
+// uses it to choose the process exit code.
+type UsageError struct {
+	Message string
+}
+
+func (e *UsageError) Error() string {
+	return e.Message
+}
+
 type Commander interface {
 	Setup() *flaggy.Subcommand
 	Execute() error
@@ -54,13 +65,10 @@ func (app *Application) Run() error {
 		}
 	}
 
-	var msg string
+	// No subcommand matched: the invocation is what failed, not a command.
 	if len(os.Args) >= 2 {
-		msg = fmt.Sprintf("Comando %q no encontrado", os.Args[1])
-	} else {
-		msg = "No se especificó ningún comando"
+		return &UsageError{Message: fmt.Sprintf("command %q not found", os.Args[1])}
 	}
-	flaggy.ShowHelpAndExit(msg)
 
-	return nil
+	return &UsageError{Message: "no command given; try `got --help`"}
 }

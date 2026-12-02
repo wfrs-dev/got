@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/wfrs-dev/got/internal/command"
@@ -22,8 +24,24 @@ func main() {
 	app.AddCommand(&command.DiffCommand{})
 	app.Setup()
 
-	if err := app.Run(); err != nil {
-		fmt.Println(err)
-		os.Exit(99)
+	os.Exit(exitCode(app.Run(), os.Stderr))
+}
+
+// exitCode turns Application.Run's result into the process exit code, and writes
+// a failure to stderr -- never stdout -- so redirecting a report never swallows
+// one. It returns 0 when the command succeeded, 1 when it failed, and 2 when the
+// invocation itself was wrong: an unknown or a missing subcommand.
+func exitCode(err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
 	}
+
+	fmt.Fprintln(stderr, err)
+
+	var usage *command.UsageError
+	if errors.As(err, &usage) {
+		return 2
+	}
+
+	return 1
 }

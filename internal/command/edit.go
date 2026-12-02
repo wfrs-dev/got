@@ -104,10 +104,17 @@ func buildPreview(path string, width, height int) string {
 	}
 	defer f.Close()
 
-	buf := make([]byte, maxPreviewBytes)
+	// Read one byte past the sample: only a full buffer proves the file holds
+	// more than the preview can show, so the marker never claims a cut that
+	// did not happen.
+	buf := make([]byte, maxPreviewBytes+1)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return fmt.Sprintf("can't read file:\n%v", err)
+	}
+	truncated := err == nil
+	if truncated {
+		n = maxPreviewBytes // the probe byte only says "there is more", it is not shown
 	}
 	sample := buf[:n]
 
@@ -117,7 +124,7 @@ func buildPreview(path string, width, height int) string {
 	}
 
 	content := string(sample)
-	if errors.Is(err, nil) {
+	if truncated {
 		content += "\n\n... [Truncated file for preview] ..."
 	}
 
