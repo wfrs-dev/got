@@ -97,6 +97,10 @@ func TestApplyDoesNotRepeatTheExclusion(t *testing.T) {
 	if err := os.WriteFile(exclude, []byte(snapshotExcludeRule+"\n"), 0o644); err != nil {
 		t.Fatalf("seeding the exclude file: %v", err)
 	}
+	seeded, err := os.Stat(exclude)
+	if err != nil {
+		t.Fatalf("stating the exclude file: %v", err)
+	}
 
 	if err := (&ApplyCommand{}).Execute(); err != nil {
 		t.Fatalf("ApplyCommand.Execute() returned error: %v", err)
@@ -111,6 +115,16 @@ func TestApplyDoesNotRepeatTheExclusion(t *testing.T) {
 
 	if got, want := readExclude(t, exclude), snapshotExcludeRule+"\n"; got != want {
 		t.Errorf("exclude file = %q, want exactly %q from two runs", got, want)
+	}
+
+	// The file belongs to the user, so a store that already carries the rule is
+	// left alone instead of being rewritten with the same bytes.
+	after, err := os.Stat(exclude)
+	if err != nil {
+		t.Fatalf("stating the exclude file: %v", err)
+	}
+	if !after.ModTime().Equal(seeded.ModTime()) {
+		t.Errorf("exclude file mtime = %v, want it left at %v", after.ModTime(), seeded.ModTime())
 	}
 }
 

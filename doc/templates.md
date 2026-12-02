@@ -15,8 +15,8 @@ relative path is kept. Every other store file is copied unchanged: UTF-8 text
 holding `{{` is not a template, and a `.tmpl` file is rendered whatever its bytes
 look like.
 
-`status` and `diff` name the store entry, `.bashrc.tmpl`, not the `~/.bashrc` it
-would write.
+`status` and `diff` name the store entry next to the path it writes, so a template
+stays recognisable: `create  ~/.bashrc  <- .bashrc.tmpl`.
 
 ## The data file
 

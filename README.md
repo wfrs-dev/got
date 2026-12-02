@@ -82,8 +82,9 @@ for you.
 
 A template whose execution needs a value that is not there fails the whole run
 instead of writing a placeholder over a live file, while a literal `<no value>`
-in your own text is kept. `status` and `diff` name the store entry,
-`.bashrc.tmpl`, not the `~/.bashrc` it stands for. See
+in your own text is kept. `status` and `diff` name the store entry next to the
+path it writes, so `.bashrc.tmpl` stays visible: `status` shows
+`create  ~/.bashrc  <- .bashrc.tmpl`. See
 [doc/templates.md](doc/templates.md) for the template language itself.
 
 ## Templates
