@@ -12,7 +12,9 @@ go build -o got ./cmd/got
 
 got add .config/nvim/init.lua   # register a file the store does not have yet
 got copy .bashrc                # send a home file into the store
-got apply --dry-run             # see what apply would write
+got status                      # what would apply do here
+got diff                        # the files apply would change
+got apply --dry-run             # the plan in detail, without writing
 got apply                       # write the store into $HOME
 got edit                        # pick a stored file and open $EDITOR
 got restore                     # list the snapshots apply has taken
@@ -43,7 +45,19 @@ accepted in either spelling.
 | `got copy <path>` | Copies a home file or directory into the store. Refuses to replace a store entry that already exists unless `--force` is given. |
 | `got edit` | Picks a stored file and opens it with `$EDITOR`. |
 | `got apply [--dry-run]` | Writes every store entry into `$HOME`. |
+| `got status` | Reports what `apply` would do for every entry, unchanged ones included. Writes nothing. |
+| `got diff [--git]` | Reports the files `apply` would change, and can run `git diff` in the store. Writes nothing. |
 | `got restore [<snapshot>] [<path>]` | Lists the snapshots, restores one whole, or restores a single file. |
+
+`status` answers "what would `apply` do here" and includes the entries that already
+match, so a store you just applied reads back as unchanged. `diff` answers the
+narrower "what would change" and names the store entry each destination comes
+from. Neither writes anything, so either is safe to ask before deciding.
+
+The `diff` report is a per-file summary, not content. For content there are two
+sources, and they answer different questions: `git diff` in the store shows the
+store's own uncommitted edits, which `got diff --git` runs for you, while
+`apply --dry-run` shows the plan the store would turn into.
 
 ## How apply decides
 
@@ -95,7 +109,6 @@ back is all it takes.
 
 ## Not there yet
 
-- `status` and `diff`: today `apply --dry-run` is the way to see what differs.
 - Template data: every template is executed with no data, so a placeholder that
   needs a value is an error rather than a silent default.
 - Pruning old snapshots: they accumulate, and deleting the directories you do not
