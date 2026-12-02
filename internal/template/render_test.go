@@ -296,3 +296,23 @@ func TestLoadDataRefusesAnUnreadableFile(t *testing.T) {
 		}
 	})
 }
+
+// A data file that exists but cannot be read is a failure, not an absent file:
+// a dangling symlink is exactly that, and reading it reports "not exist", which
+// must not be mistaken for a store without data.
+func TestLoadDataRefusesADanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "template-data.yaml")
+	if err := os.Symlink(filepath.Join(dir, "missing.yaml"), path); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	data, err := LoadData(path)
+
+	if err == nil {
+		t.Fatalf("LoadData(dangling symlink) = %v, nil, want an error naming the file", data)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error = %q, want it to name %q", err, path)
+	}
+}

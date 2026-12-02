@@ -75,6 +75,13 @@ func RenderFile(repoPath string, data any) ([]byte, error) {
 func LoadData(path string) (any, error) {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, iofs.ErrNotExist) {
+		// Nothing there is not an error, but something that exists and cannot be
+		// read is: a dangling symbolic link reports "not exist" as well, and
+		// treating it as absent would run every template with no data at all.
+		if _, linkErr := os.Lstat(path); linkErr == nil {
+			return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
+		}
+
 		return nil, nil
 	}
 	if err != nil {

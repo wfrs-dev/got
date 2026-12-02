@@ -412,3 +412,29 @@ func TestApplyRefusesATemplateWhoseDestinationIsNotAFileName(t *testing.T) {
 		})
 	}
 }
+
+// A store entry's name is walked by the platform, so the separator it carries is
+// the platform's; both spellings mean the same thing and neither names a file
+// once the suffix is dropped.
+func TestNamesAFileHandlesBothSeparators(t *testing.T) {
+	for _, tc := range []struct {
+		rel  string
+		want bool
+	}{
+		{rel: ".bashrc", want: true},
+		{rel: ".config/nvim/init.lua", want: true},
+		{rel: `.config\nvim\init.lua`, want: true},
+		{rel: ".tmpl", want: true},
+		{rel: "dir/.tmpl", want: true},
+		{rel: "", want: false},
+		{rel: "dir/", want: false},
+		{rel: `dir\`, want: false},
+		{rel: ".", want: false},
+		{rel: "..", want: false},
+		{rel: "dir/.", want: false},
+	} {
+		if got := namesAFile(tc.rel); got != tc.want {
+			t.Errorf("namesAFile(%q) = %v, want %v", tc.rel, got, tc.want)
+		}
+	}
+}

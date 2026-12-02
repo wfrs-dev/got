@@ -7,7 +7,6 @@ import (
 	"io"
 	iofs "io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -73,15 +72,34 @@ func destinationRel(rel string) string {
 // file. Dropping the suffix from `dir/.tmpl` leaves a trailing separator, and
 // from `..tmpl` a single dot: neither names a file, and writing either would put
 // a regular file where a directory belongs.
+//
+// A store entry's relative name carries the separator of the platform that walked
+// it, so both spellings are recognised here rather than assuming one.
 func namesAFile(rel string) bool {
-	if rel == "" || strings.HasSuffix(rel, "/") {
-		return false
+	last := lastPathElement(rel)
+
+	return last != "" && last != "." && last != ".."
+}
+
+// lastPathElement returns the text after the last path separator in rel. Dropping
+// the suffix from `dir/.tmpl` leaves a trailing separator and from `..tmpl` a
+// single dot, and neither names a file.
+//
+// A store entry's relative name carries the separator of the platform that walked
+// it, so both spellings are recognised here instead of assuming one.
+func lastPathElement(rel string) string {
+	for i := len(rel) - 1; i >= 0; i-- {
+		if c := rune(rel[i]); c == '/' || c == backslashSeparator {
+			return rel[i+1:]
+		}
 	}
 
-	base := path.Base(rel)
-
-	return base != "." && base != ".."
+	return rel
 }
+
+// backslashSeparator is the separator Windows walks with, spelled as a number so
+// the source holds no escape.
+const backslashSeparator = rune(92)
 
 func (k Kind) String() string {
 	if k == KindRender {
