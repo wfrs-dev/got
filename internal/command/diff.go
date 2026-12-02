@@ -66,7 +66,8 @@ func (c DiffCommand) Execute() error {
 //
 // Plain `git diff` compares the working tree to the index, so a change the user
 // already staged would disappear from the report. A repository without a commit
-// has no HEAD to compare against, and there the plain diff is all there is.
+// has no HEAD to compare against, and there the index is compared to the empty
+// tree instead: `--cached` keeps that staged work visible.
 //
 // The environment and the flags are set so the output depends only on the store:
 // the variables that select a repository are dropped, since GIT_DIR wins over -C,
@@ -83,6 +84,12 @@ func gitDiff(store string, out *os.File) error {
 	args := []string{"-C", store, "--no-pager", "diff", "--no-ext-diff", "--no-textconv"}
 	if hasCommit(store) {
 		args = append(args, "HEAD")
+	} else {
+		// Without a commit the working tree and the index still compare equal for
+		// anything staged, so a plain diff reports nothing at all. Against the
+		// empty tree the staged content is visible, which is the uncommitted work
+		// this report is about.
+		args = append(args, "--cached")
 	}
 
 	cmd := exec.Command("git", args...)

@@ -111,6 +111,36 @@ func TestDiffGitIgnoresARepositoryInTheEnvironment(t *testing.T) {
 	}
 }
 
+// The same export, but pointing at a repository with no commit yet: there the
+// exported GIT_DIR decides on its own whether the store is compared against its
+// own history, so this is the case that proves hasCommit drops it too. A store
+// compared against an empty tree reports its committed file as newly added.
+func TestDiffGitIgnoresAnUnbornRepositoryInTheEnvironment(t *testing.T) {
+	requireGit(t)
+
+	_, appDir := sandbox(t)
+	committedStore(t, appDir, ".vimrc", "set number\n")
+	writeHomeFile(t, appDir, ".vimrc", "set number\nset relativenumber\n")
+
+	unborn := t.TempDir()
+	gitIn(t, unborn, "init", "--quiet")
+
+	t.Setenv("GIT_DIR", filepath.Join(unborn, ".git"))
+
+	out := captureStdout(t, func() {
+		if err := (&DiffCommand{git: true}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute(--git) with an unborn repository exported returned error: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "+set relativenumber") {
+		t.Errorf("diff --git output = %q, want the store's change", out)
+	}
+	if strings.Contains(out, "+set number") {
+		t.Errorf("diff --git output = %q, want the store file compared against its own HEAD, not an empty tree", out)
+	}
+}
+
 // A diff driver configured by the user decides how `git diff` renders, which
 // would turn the report into whatever that driver prints.
 func TestDiffGitIgnoresAnExternalDiffDriver(t *testing.T) {
@@ -149,5 +179,28 @@ func TestDiffGitOnARepositoryWithoutCommits(t *testing.T) {
 
 	if err := (&DiffCommand{git: true}).Execute(); err != nil {
 		t.Errorf("DiffCommand.Execute(--git) on a store without commits returned error: %v", err)
+	}
+}
+
+// A store that was only `git init`ed has no HEAD, and there the plain diff
+// compares the working tree to the index: work the user already staged showed up
+// as no change at all, which is the state of a freshly created store.
+func TestDiffGitShowsStagedChangesWithoutCommits(t *testing.T) {
+	requireGit(t)
+
+	_, appDir := sandbox(t)
+	isolateGitConfig(t)
+	writeHomeFile(t, appDir, ".vimrc", "set number\n")
+	gitIn(t, appDir, "init", "--quiet")
+	gitIn(t, appDir, "add", ".vimrc")
+
+	out := captureStdout(t, func() {
+		if err := (&DiffCommand{git: true}).Execute(); err != nil {
+			t.Errorf("DiffCommand.Execute(--git) on a store without commits returned error: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "+set number") {
+		t.Errorf("diff --git output = %q, want the staged file of a store without commits to be shown", out)
 	}
 }
