@@ -10,10 +10,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
+
+	"gopkg.in/yaml.v3"
 )
 
 // RenderFile executes the template stored at the given absolute repository path
@@ -58,4 +61,48 @@ func RenderFile(repoPath string, data any) ([]byte, error) {
 	}
 
 	return bytes.ReplaceAll(buf.Bytes(), []byte(sentinel), []byte(placeholder)), nil
+}
+
+// LoadData reads the values templates execute with from the given file and
+// returns them as the top level fields templates address, such as `{{.theme}}`
+// for a file holding `theme: dark`.
+//
+// A file that does not exist is not an error: a store without a data file is a
+// store whose templates use no data, which is what `nil` data means. So is a
+// file with no entries, because an empty mapping says the same as no file at all.
+// Everything else that goes wrong names the file, since it is what the user has
+// to edit: an unreadable file, and content that is not a YAML mapping.
+func LoadData(path string) (any, error) {
+	source, err := os.ReadFile(path)
+	if errors.Is(err, iofs.ErrNotExist) {
+		// Nothing there is not an error, but something that exists and cannot be
+		// read is: a dangling symbolic link reports "not exist" as well, and
+		// treating it as absent would run every template with no data at all.
+		if _, linkErr := os.Lstat(path); linkErr == nil {
+			return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
+		}
+
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("can't read template data `%s`: %w", path, err)
+	}
+
+	// A blank file, and one holding only comments, carries no entries to decode.
+	if len(bytes.TrimSpace(source)) == 0 {
+		return nil, nil
+	}
+
+	// The target is a mapping so that a sequence or a bare scalar is refused
+	// instead of silently producing data no template can address.
+	var data map[string]any
+	if err := yaml.Unmarshal(source, &data); err != nil {
+		return nil, fmt.Errorf("template data `%s` is not a YAML mapping: %w", path, err)
+	}
+
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	return data, nil
 }

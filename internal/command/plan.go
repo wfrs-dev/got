@@ -8,7 +8,9 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 
 	"github.com/wfrs-dev/got/internal/fs"
 	"github.com/wfrs-dev/got/internal/paths"
@@ -44,11 +46,61 @@ func (a Action) String() string {
 type Kind int
 
 const (
-	// KindRender interprets the repository file as a text template.
+	// KindRender executes the repository file as a Go template.
 	KindRender Kind = iota
 	// KindCopy copies the repository file verbatim.
 	KindCopy
 )
+
+// templateSuffix marks a store entry as a Go template. The name is what decides
+// how a file is deployed, never its bytes: a regular file that does not carry
+// the suffix is copied exactly as it is stored, `{{` and all.
+const templateSuffix = ".tmpl"
+
+// isTemplate reports whether the store entry named rel must be rendered.
+func isTemplate(rel string) bool {
+	return strings.HasSuffix(rel, templateSuffix)
+}
+
+// destinationRel is the path a store entry is deployed to: its own name with
+// exactly one template suffix dropped. `.bashrc.tmpl` lands on `.bashrc` and
+// `.config/foo/bar.conf.tmpl` on `.config/foo/bar.conf`.
+func destinationRel(rel string) string {
+	return strings.TrimSuffix(rel, templateSuffix)
+}
+
+// namesAFile reports whether rel still ends in a path element that can name a
+// file. Dropping the suffix from `dir/.tmpl` leaves a trailing separator, and
+// from `..tmpl` a single dot: neither names a file, and writing either would put
+// a regular file where a directory belongs.
+//
+// A store entry's relative name carries the separator of the platform that walked
+// it, so both spellings are recognised here rather than assuming one.
+func namesAFile(rel string) bool {
+	last := lastPathElement(rel)
+
+	return last != "" && last != "." && last != ".."
+}
+
+// lastPathElement returns the text after the last path separator in rel. Dropping
+// the suffix from `dir/.tmpl` leaves a trailing separator and from `..tmpl` a
+// single dot, and neither names a file.
+//
+// A store entry's relative name carries the separator of the platform that walked
+// it, so both spellings are recognised here instead of assuming one.
+func lastPathElement(rel string) string {
+	for i := len(rel) - 1; i >= 0; i-- {
+		if c := rune(rel[i]); c == '/' || c == backslashSeparator {
+			return rel[i+1:]
+		}
+	}
+
+	return rel
+}
+
+// backslashSeparator is the separator Windows walks with, spelled as a number so
+// the source holds no escape.
+const backslashSeparator = rune(92)
 
 func (k Kind) String() string {
 	if k == KindRender {
@@ -61,14 +113,19 @@ func (k Kind) String() string {
 // Entry is one resolved step: the mirrored pair, the bytes the home directory
 // should hold and the change writing them would make.
 type Entry struct {
+	// Rel is the store entry's own name, which is what the user edits and what
+	// reports and error messages name. It keeps the template suffix.
 	Rel      string
 	RepoPath string
+	// HomePath is where the bytes land: Rel itself, or, for a template, Rel with
+	// its suffix dropped, resolved inside the home directory.
 	HomePath string
 	Kind     Kind
 	Action   Action
-	// Content is what the home directory should hold. It is set for a text file
-	// and for a regular file that is copied verbatim; a symbolic link or another
-	// irregular entry carries none, because it cannot be compared by content.
+	// Content is what the home directory should hold. It is set for a regular
+	// file: rendered for a `.tmpl` entry, read as it is for a copied one. A
+	// symbolic link or another irregular entry carries none, because it cannot be
+	// compared by content.
 	Content []byte
 	// Regular reports whether the repository entry is a regular file, which is
 	// what decides between writing the planned content and copying it as it is.
@@ -82,8 +139,35 @@ type Entry struct {
 // Plan is the ordered set of entries for one repository.
 type Plan []Entry
 
+// templateDataFile is where the store keeps the values its templates read. It
+// lives inside the state directory, which the walk already skips for the same
+// reason it skips `.git`: it describes the store instead of being a dotfile the
+// store deploys, so it never reaches the home directory.
+const templateDataFile = "template-data.yaml"
+
+// templateDataPath is the store's data file.
+func templateDataPath(appDir string) string {
+	return filepath.Join(appDir, stateDirName, templateDataFile)
+}
+
+// BuildStorePlan builds the plan for the store at appDir with the data its
+// templates read. It is the single entry point apply and the reports behind
+// status and diff use, which is what keeps all three on one rule and one data
+// file.
+//
+// The data is loaded before the walk, so a data file that cannot be understood
+// fails the run while the home directory is still untouched.
+func BuildStorePlan(appDir string) (Plan, error) {
+	data, err := template.LoadData(templateDataPath(appDir))
+	if err != nil {
+		return nil, err
+	}
+
+	return BuildPlan(appDir, data)
+}
+
 // BuildPlan walks the repository, resolves every file's mirrored pair, renders
-// the text ones in memory and compares each destination. Building the whole plan
+// the templates in memory and compares each destination. Building the whole plan
 // before writing anything is what stops a broken template from leaving half the
 // repository already applied.
 func BuildPlan(appDir string, data any) (Plan, error) {
@@ -133,7 +217,92 @@ func BuildPlan(appDir string, data any) (Plan, error) {
 		plan = append(plan, entry)
 	}
 
+	// Two store entries can reach the same destination, since a template drops
+	// its suffix: `.bashrc` and `.bashrc.tmpl` both write `~/.bashrc`. The plan is
+	// built before anything is written, so refusing here refuses the whole run
+	// instead of letting the later entry silently win.
+	if err := plan.checkDestinations(); err != nil {
+		return nil, err
+	}
+
 	return plan, nil
+}
+
+// checkDestinations refuses a plan in which two store entries write the same
+// destination, naming both entries the user can rename.
+func (p Plan) checkDestinations() error {
+	return p.checkDestinationsFor(runtime.GOOS)
+}
+
+// checkDestinationsFor is checkDestinations for a named platform, so the one rule
+// that depends on the platform can be exercised where the tests run.
+func (p Plan) checkDestinationsFor(goos string) error {
+	key := func(path string) string {
+		if foldsCase(goos) {
+			return strings.ToLower(path)
+		}
+
+		return path
+	}
+
+	type owned struct {
+		rel  string
+		path string
+	}
+
+	owner := make(map[string]owned, len(p))
+	for _, entry := range p {
+		k := key(entry.HomePath)
+		if prev, taken := owner[k]; taken {
+			if prev.path == entry.HomePath {
+				return fmt.Errorf(
+					"`%s` and `%s` both write `%s`, so one of them has to be renamed",
+					prev.rel,
+					entry.Rel,
+					entry.HomePath,
+				)
+			}
+
+			// The paths differ, so only the case distinguishes them, and the
+			// platform treats them as one file.
+			return fmt.Errorf(
+				"`%s` and `%s` differ only in case and are the same file here, so one of them has to be renamed",
+				prev.rel,
+				entry.Rel,
+			)
+		}
+
+		owner[k] = owned{rel: entry.Rel, path: entry.HomePath}
+	}
+
+	// Two destinations can also collide as a parent and its child: a template
+	// `foo.tmpl` would write `~/.foo` as a file while `foo/.bashrc` needs `~/.foo`
+	// to be a directory. A run that writes the file first and then fails on the
+	// child leaves the home directory half applied, so this is refused as well.
+	// The plan is ordered, so the first conflict named is always the same one.
+	for _, entry := range p {
+		for parent := filepath.Dir(key(entry.HomePath)); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if prev, taken := owner[parent]; taken {
+				return fmt.Errorf(
+					"`%s` writes `%s` as a file while `%s` needs it to be a directory",
+					prev.rel,
+					parent,
+					entry.Rel,
+				)
+			}
+		}
+	}
+
+	return nil
+}
+
+// foldsCase reports whether the platform's filesystems normally compare paths
+// without case, which is what Windows and macOS do. A store is meant to travel
+// between platforms, so there a destination that differs only by case is refused
+// instead of letting one entry silently overwrite the other. Linux compares paths
+// byte for byte, and refusing the same store there would be a false alarm.
+func foldsCase(goos string) bool {
+	return goos == "windows" || goos == "darwin"
 }
 
 // isRepositoryMetadata reports whether path is one of the repository's own
@@ -157,10 +326,26 @@ func isRepositoryMetadata(appDir, path string) bool {
 	}
 }
 
-// buildEntry resolves one repository file, renders it when it is text and
-// decides what writing it would change.
+// buildEntry resolves one repository file, renders it when its name says it is a
+// template and decides what writing it would change.
 func buildEntry(rel string, data any) (Entry, error) {
-	repoPath, homePath, err := paths.Resolve(rel)
+	// The two sides are resolved from their own names, because a template's store
+	// name and destination name differ by the suffix: the repository side keeps
+	// the entry the user edits, and the home side is where its bytes land.
+	destRel := destinationRel(rel)
+	if !namesAFile(destRel) {
+		return Entry{}, fmt.Errorf(
+			"store entry `%s` has no file name left once the template suffix is dropped",
+			rel,
+		)
+	}
+
+	repoPath, err := paths.ResolveRepo(rel)
+	if err != nil {
+		return Entry{}, err
+	}
+
+	homePath, err := paths.ResolveHome(destRel)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -183,7 +368,7 @@ func buildEntry(rel string, data any) (Entry, error) {
 	entry.Regular = regular
 
 	switch {
-	case regular && isTextFile(repoPath):
+	case regular && isTemplate(rel):
 		content, err := template.RenderFile(repoPath, data)
 		if err != nil {
 			return Entry{}, fmt.Errorf("can't render file `%s`: %w", rel, err)

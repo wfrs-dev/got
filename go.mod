@@ -5,6 +5,7 @@ go 1.27.2
 require (
 	github.com/integrii/flaggy v1.8.0
 	github.com/ktr0731/go-fuzzyfinder v0.9.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

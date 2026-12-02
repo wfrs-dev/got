@@ -25,14 +25,15 @@ got restore                     # list the snapshots apply has taken
 | What | Where |
 |---|---|
 | The store (your dotfiles repository) | Linux `$XDG_DATA_HOME/got`, usually `~/.local/share/got`; macOS `~/Library/Application Support/got`; Windows `%LOCALAPPDATA%\got` |
-| The files `apply` writes | your home directory, at the same relative path the entry has in the store |
+| The files `apply` writes | your home directory, at the entry's relative path, minus a `.tmpl` suffix |
 | Backup snapshots | `<store>/.got/backups/<YYYYMMDD-HHMMSS>-<random>/` |
 
 The store mirrors the home directory positionally: `.config/nvim/init.lua` in the
 store becomes `~/.config/nvim/init.lua`. `apply` skips the store's own top-level
 `.git` and `.got`, and deploys a nested `.git` like any other entry. `got` also
-adds `.got/` to the store's `.git/info/exclude`, so snapshots never show up as
-untracked files in a store that tracks its own dotfiles.
+adds `.got/backups/` to the store's `.git/info/exclude`, so snapshots never show
+up as untracked files in a store that tracks its own dotfiles, while
+`.got/template-data.yaml` stays a file you can commit.
 
 Every `<path>` on the command line is relative to the home directory, and `~` is
 accepted in either spelling.
@@ -71,19 +72,70 @@ it reported or leaves the home directory as it was.
 | The file exists with the same content | Left alone: not rewritten, modification time preserved |
 | One entry cannot be prepared | Nothing is written at all |
 | The destination is a symbolic link | The link stays, and its target receives the content, so a `~/.bashrc -> ~/dotfiles/bashrc` layout keeps working |
-| A store entry is binary | Copied byte for byte, announced on one line |
+| The store file's name ends in `.tmpl` | Rendered as a Go template, and written to the destination without that suffix |
+| Any other store file | Copied byte for byte and announced on one line, `{{` in its content included |
 
-Text entries — UTF-8 without a NUL byte — are rendered as Go templates; the rest
-are copied. A template whose execution needs data the tool does not have fails
-the whole run instead of writing a placeholder over a live file, while a literal
-`<no value>` in your own text is kept. See [doc/templates.md](doc/templates.md)
-for the template language itself.
+The name decides, not the content: earlier releases sniffed the bytes and
+rendered UTF-8 text as a template, and that is no longer how it works. A store
+that relied on it has to rename its templates to `*.tmpl`; nothing is migrated
+for you.
+
+A template whose execution needs a value that is not there fails the whole run
+instead of writing a placeholder over a live file, while a literal `<no value>`
+in your own text is kept. `status` and `diff` name the store entry next to the
+path it writes, so `.bashrc.tmpl` stays visible: `status` shows
+`create  ~/.bashrc  <- .bashrc.tmpl`. See
+[doc/templates.md](doc/templates.md) for the template language itself.
+
+## Templates
+
+A store file ending in `.tmpl` is rendered as a Go template, and its destination
+drops that suffix: `.bashrc.tmpl` writes `~/.bashrc`, and
+`.config/foo/bar.conf.tmpl` writes `~/.config/foo/bar.conf`. Every other store
+file is copied as it is.
+
+The values a template reads come from `.got/template-data.yaml` in the store, a
+YAML file you keep by hand. It is never deployed, because `apply` skips `.got`.
+Only `.got/backups/` is kept out of the store's git, so you commit
+`.got/template-data.yaml` with the rest of the store like any other file.
+
+Store file `.bashrc.tmpl`:
+
+```
+export EDITOR={{.editor}}
+export GIT_AUTHOR_NAME="{{.git.name}}"
+```
+
+`.got/template-data.yaml`:
+
+```yaml
+editor: nvim
+git:
+  name: Ada Lovelace
+```
+
+`got apply` writes a `~/.bashrc` holding:
+
+```bash
+export EDITOR=nvim
+export GIT_AUTHOR_NAME="Ada Lovelace"
+```
+
+A top level key is a field, and a nested map is read with a dot. Without a data
+file, a template that asks for a value that is not there fails the run before the
+first write. Two entries that would write the same destination, such as
+`.bashrc` and `.bashrc.tmpl`, are refused up front, naming both; so is a template
+whose destination a nested entry needs as a directory, and, on Windows and on the
+macOS default where a path is compared without case, two destinations that differ
+only by case, because there they are one file. `status`, `diff`
+and `apply` build the same plan, so all three refuse the same stores. See
+[doc/templates.md](doc/templates.md).
 
 ## Backups and restore
 
 `apply` never loses a file quietly. Before it replaces anything, it copies the
 current content and mode of every destination it is about to overwrite into a
-fresh snapshot under `.got/backups/`, at the same relative path. A run that
+fresh snapshot under `.got/backups/`, at the destination's relative path. A run that
 overwrites nothing takes no snapshot, one line names the snapshot directory, and
 a snapshot that cannot be taken stops the run before the first write.
 
@@ -97,7 +149,7 @@ A restore is an overwrite too, so it snapshots what it is about to replace and
 stops if it cannot: a restore that turned out to be the wrong one is recoverable
 the same way. Modes come from the snapshot, because the snapshot is the only
 record of what the mode used to be. Restoring by hand works as well as the
-command does — the snapshot keeps the store's relative layout, so copying a file
+command does — the snapshot keeps the home directory's layout, so copying a file
 back is all it takes.
 
 ## Verify it worked
@@ -105,12 +157,12 @@ back is all it takes.
 - [ ] `got apply --dry-run` lists what would change and writes nothing.
 - [ ] A second `got apply` prints nothing at all, because the files already match.
 - [ ] `got restore` lists the snapshot the first apply took.
-- [ ] `git -C <store> status` shows no `.got/` entries.
+- [ ] `git -C <store> status` shows no `.got/backups/` entries; an untracked
+      `.got/template-data.yaml` is the data file you keep, so it is expected to
+      show until you commit it.
 
 ## Not there yet
 
-- Template data: every template is executed with no data, so a placeholder that
-  needs a value is an error rather than a silent default.
 - Pruning old snapshots: they accumulate, and deleting the directories you do not
   want is the current answer.
 

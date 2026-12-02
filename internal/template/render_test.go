@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/wfrs-dev/got/internal/fs"
@@ -155,5 +156,163 @@ func TestRenderFileRefusesPlaceholderAssembledAtRunTime(t *testing.T) {
 
 	if _, err := renderRepoFile(t, appDir, ".gitconfig", `{{printf "<no %s>" "value"}}`+"\n", nil); err == nil {
 		t.Error("RenderFile(placeholder assembled at run time) = nil, want an error")
+	}
+}
+
+// writeDataFile seeds a template data file at dir with the given content and
+// returns its path.
+func writeDataFile(t *testing.T, dir, content string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, "template-data.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing the data file: %v", err)
+	}
+
+	return path
+}
+
+// renderWithDataFile loads the data at path and renders source with it, which is
+// how a command uses the loader.
+func renderWithDataFile(t *testing.T, appDir, source, dataPath string) ([]byte, error) {
+	t.Helper()
+
+	data, err := LoadData(dataPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return RenderFile(writeRepoFile(t, appDir, ".conf", source, 0o644), data)
+}
+
+// Covers S3: top level keys of the data file are the template's fields, so a
+// file holding `theme: dark` renders `{{.theme}}` as `dark`.
+func TestLoadDataReadsTheKeysTemplatesUse(t *testing.T) {
+	_, appDir := sandbox(t)
+	path := writeDataFile(t, t.TempDir(), "theme: dark\neditor: nvim\n")
+
+	got, err := renderWithDataFile(t, appDir, "theme = {{.theme}}\neditor = {{.editor}}\n", path)
+	if err != nil {
+		t.Fatalf("LoadData plus RenderFile returned error: %v", err)
+	}
+	if want := "theme = dark\neditor = nvim\n"; string(got) != want {
+		t.Errorf("rendered content = %q, want %q", string(got), want)
+	}
+}
+
+// Covers S4's data side: a store with no data file has no data at all.
+func TestLoadDataWithoutAFileIsNilData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "template-data.yaml")
+
+	data, err := LoadData(path)
+	if err != nil {
+		t.Fatalf("LoadData(missing file) returned error: %v", err)
+	}
+	if data != nil {
+		t.Errorf("LoadData(missing file) = %#v, want nil data", data)
+	}
+}
+
+// Covers S5: a data file with no entries is the same as no data file.
+func TestLoadDataWithoutEntriesIsNilData(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "empty file", content: ""},
+		{name: "blank lines", content: "\n\n"},
+		{name: "comments only", content: "# nothing to say yet\n"},
+		{name: "empty mapping", content: "{}\n"},
+		{name: "empty block mapping", content: "---\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := LoadData(writeDataFile(t, t.TempDir(), tc.content))
+			if err != nil {
+				t.Fatalf("LoadData(%s) returned error: %v", tc.name, err)
+			}
+			if data != nil {
+				t.Errorf("LoadData(%s) = %#v, want nil data", tc.name, data)
+			}
+		})
+	}
+}
+
+// Covers S5: content that is not a YAML mapping fails and the error names the
+// file the user has to edit.
+func TestLoadDataRefusesContentThatIsNotAMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "sequence", content: "- theme\n- editor\n"},
+		{name: "scalar", content: "just a string\n"},
+		{name: "malformed", content: "theme: [unclosed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeDataFile(t, t.TempDir(), tc.content)
+
+			data, err := LoadData(path)
+			if err == nil {
+				t.Fatalf("LoadData(%s) = %#v, want an error", tc.name, data)
+			}
+			if !strings.Contains(err.Error(), path) {
+				t.Errorf("error = %q, want it to name %q", err, path)
+			}
+		})
+	}
+}
+
+// Covers the unreadable side of S5: the failure names the path it could not
+// read, so the user knows which file to fix.
+func TestLoadDataRefusesAnUnreadableFile(t *testing.T) {
+	t.Run("not a file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "template-data.yaml")
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatalf("creating a directory at the data file path: %v", err)
+		}
+
+		if _, err := LoadData(path); err == nil {
+			t.Fatal("LoadData(directory) = nil, want an error")
+		} else if !strings.Contains(err.Error(), path) {
+			t.Errorf("error = %q, want it to name %q", err, path)
+		}
+	})
+
+	t.Run("no read permission", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file permissions, so nothing is unreadable")
+		}
+
+		path := writeDataFile(t, t.TempDir(), "theme: dark\n")
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatalf("removing read permission: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+
+		if _, err := LoadData(path); err == nil {
+			t.Fatal("LoadData(unreadable file) = nil, want an error")
+		} else if !strings.Contains(err.Error(), path) {
+			t.Errorf("error = %q, want it to name %q", err, path)
+		}
+	})
+}
+
+// A data file that exists but cannot be read is a failure, not an absent file:
+// a dangling symlink is exactly that, and reading it reports "not exist", which
+// must not be mistaken for a store without data.
+func TestLoadDataRefusesADanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "template-data.yaml")
+	if err := os.Symlink(filepath.Join(dir, "missing.yaml"), path); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	data, err := LoadData(path)
+
+	if err == nil {
+		t.Fatalf("LoadData(dangling symlink) = %v, nil, want an error naming the file", data)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error = %q, want it to name %q", err, path)
 	}
 }
