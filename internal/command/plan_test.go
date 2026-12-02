@@ -438,3 +438,46 @@ func TestNamesAFileHandlesBothSeparators(t *testing.T) {
 		}
 	}
 }
+
+// Two destinations that differ only by case are one file on Windows and on the
+// macOS default, so a store that reaches them is refused there. Linux compares
+// byte for byte, and refusing the same store there would be a false alarm.
+func TestCheckDestinationsFoldsCaseWhereThePlatformDoes(t *testing.T) {
+	plan := Plan{
+		{Rel: ".Bashrc.tmpl", HomePath: "/home/u/.Bashrc"},
+		{Rel: ".bashrc", HomePath: "/home/u/.bashrc"},
+	}
+
+	for _, goos := range []string{"windows", "darwin"} {
+		err := plan.checkDestinationsFor(goos)
+		if err == nil {
+			t.Fatalf("checkDestinationsFor(%q) with two destinations differing only in case = nil, want an error", goos)
+		}
+		for _, want := range []string{"`.Bashrc.tmpl`", "`.bashrc`"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("checkDestinationsFor(%q) error = %q, want it to name %s", goos, err, want)
+			}
+		}
+	}
+
+	if err := plan.checkDestinationsFor("linux"); err != nil {
+		t.Errorf("checkDestinationsFor(linux) with two destinations differing only in case = %v, want nil", err)
+	}
+}
+
+// The parent/child rule folds case the same way: `Foo` and `foo/` are one
+// directory on a case-insensitive platform.
+func TestCheckDestinationsFoldsCaseForAParentConflict(t *testing.T) {
+	plan := Plan{
+		{Rel: "Foo.tmpl", HomePath: "/home/u/Foo"},
+		{Rel: "foo/.bashrc", HomePath: "/home/u/foo/.bashrc"},
+	}
+
+	if err := plan.checkDestinationsFor("darwin"); err == nil {
+		t.Error("checkDestinationsFor(darwin) with a case-only parent conflict = nil, want an error")
+	}
+
+	if err := plan.checkDestinationsFor("linux"); err != nil {
+		t.Errorf("checkDestinationsFor(linux) with a case-only parent conflict = %v, want nil", err)
+	}
+}

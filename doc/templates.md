@@ -64,6 +64,10 @@ store one of them refuses, all three refuse.
 
 `.bashrc` and `.bashrc.tmpl` in the same directory would both write `~/.bashrc`.
 Such a store is refused before anything is written, naming both store entries.
+The same goes for a template whose destination another entry needs as a
+directory, and, on Windows and on the macOS default, for two destinations that
+differ only by case: those platforms compare a path without case, so `.Bashrc.tmpl`
+and `.bashrc` would be one file.
 
 ## The template language
 

@@ -8,6 +8,7 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -230,18 +231,48 @@ func BuildPlan(appDir string, data any) (Plan, error) {
 // checkDestinations refuses a plan in which two store entries write the same
 // destination, naming both entries the user can rename.
 func (p Plan) checkDestinations() error {
-	owner := make(map[string]string, len(p))
+	return p.checkDestinationsFor(runtime.GOOS)
+}
+
+// checkDestinationsFor is checkDestinations for a named platform, so the one rule
+// that depends on the platform can be exercised where the tests run.
+func (p Plan) checkDestinationsFor(goos string) error {
+	key := func(path string) string {
+		if foldsCase(goos) {
+			return strings.ToLower(path)
+		}
+
+		return path
+	}
+
+	type owned struct {
+		rel  string
+		path string
+	}
+
+	owner := make(map[string]owned, len(p))
 	for _, entry := range p {
-		if other, ok := owner[entry.HomePath]; ok {
+		k := key(entry.HomePath)
+		if prev, taken := owner[k]; taken {
+			if prev.path == entry.HomePath {
+				return fmt.Errorf(
+					"`%s` and `%s` both write `%s`, so one of them has to be renamed",
+					prev.rel,
+					entry.Rel,
+					entry.HomePath,
+				)
+			}
+
+			// The paths differ, so only the case distinguishes them, and the
+			// platform treats them as one file.
 			return fmt.Errorf(
-				"`%s` and `%s` both write `%s`, so one of them has to be renamed",
-				other,
+				"`%s` and `%s` differ only in case and are the same file here, so one of them has to be renamed",
+				prev.rel,
 				entry.Rel,
-				entry.HomePath,
 			)
 		}
 
-		owner[entry.HomePath] = entry.Rel
+		owner[k] = owned{rel: entry.Rel, path: entry.HomePath}
 	}
 
 	// Two destinations can also collide as a parent and its child: a template
@@ -250,11 +281,11 @@ func (p Plan) checkDestinations() error {
 	// child leaves the home directory half applied, so this is refused as well.
 	// The plan is ordered, so the first conflict named is always the same one.
 	for _, entry := range p {
-		for parent := filepath.Dir(entry.HomePath); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
-			if other, ok := owner[parent]; ok {
+		for parent := filepath.Dir(key(entry.HomePath)); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if prev, taken := owner[parent]; taken {
 				return fmt.Errorf(
 					"`%s` writes `%s` as a file while `%s` needs it to be a directory",
-					other,
+					prev.rel,
 					parent,
 					entry.Rel,
 				)
@@ -263,6 +294,15 @@ func (p Plan) checkDestinations() error {
 	}
 
 	return nil
+}
+
+// foldsCase reports whether the platform's filesystems normally compare paths
+// without case, which is what Windows and macOS do. A store is meant to travel
+// between platforms, so there a destination that differs only by case is refused
+// instead of letting one entry silently overwrite the other. Linux compares paths
+// byte for byte, and refusing the same store there would be a false alarm.
+func foldsCase(goos string) bool {
+	return goos == "windows" || goos == "darwin"
 }
 
 // isRepositoryMetadata reports whether path is one of the repository's own

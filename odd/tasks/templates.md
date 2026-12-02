@@ -40,6 +40,11 @@ S8. The store's own `.git/info/exclude` keeps only the snapshot directory out of
     `.got/template-data.yaml` stays visible and the user can commit it like any
     other file of the store.
 
+S9. Two destinations that differ only by case are refused as a collision on
+    Windows and on the macOS default, where a path is compared without case and
+    the two are one file. Linux compares byte for byte, and the same store is
+    accepted there: refusing it would be a false alarm.
+
 ## Out of scope
 
 - System facts (hostname, user, home) as implicit fields: the data file is the only
@@ -105,6 +110,15 @@ flagged that excluding the whole `.got` made `.got/template-data.yaml` un-addabl
 (`git add` refuses it without `-f`). That is S8 and the reason it exists. Also
 verified: `go mod verify`, `GOFLAGS=-mod=mod GOPROXY=off go build ./...`, and an
 isolated `HOME` end-to-end run of `apply`/`status`/`diff`/second `apply`/`restore`.
+
+L8 (2026-12-02, native review `review-0fc990552be62fc4`, also
+`correction_required`): six CRITICAL, all `introduced`. Two fixed and committed in
+`6bc2c4e`: `namesAFile` assumed a forward slash while a store entry carries the
+platform's separator, and `LoadData` treated a dangling symbolic link as a missing
+data file. Three were cases of the same thing — destinations that differ only by
+case, one file on Windows and macOS — and became S9. The sixth asked for the same
+thing from the resilience lens. The correction route was refused again by
+`gentle_review_capture`, so the lineage was abandoned and a fresh review started.
 
 L7 (2026-12-02, native review `review-075d39d408536818`, tier high, state
 `correction_required`): three CRITICAL findings, all `introduced`, all real and

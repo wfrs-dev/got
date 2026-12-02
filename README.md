@@ -124,7 +124,10 @@ export GIT_AUTHOR_NAME="Ada Lovelace"
 A top level key is a field, and a nested map is read with a dot. Without a data
 file, a template that asks for a value that is not there fails the run before the
 first write. Two entries that would write the same destination, such as
-`.bashrc` and `.bashrc.tmpl`, are refused up front, naming both; `status`, `diff`
+`.bashrc` and `.bashrc.tmpl`, are refused up front, naming both; so is a template
+whose destination a nested entry needs as a directory, and, on Windows and on the
+macOS default where a path is compared without case, two destinations that differ
+only by case, because there they are one file. `status`, `diff`
 and `apply` build the same plan, so all three refuse the same stores. See
 [doc/templates.md](doc/templates.md).
 
