@@ -36,9 +36,19 @@ S5. `apply`, `restore`, `status`, `diff` and the report formats keep their curre
 
 | ID | Spec | Route | Commit |
 |---|---|---|---|
-| T1 | S1 | worker: `internal/command/edit.go` | — |
-| T2 | S2, S3 | worker: `cmd/got/main.go`, `internal/command/commander.go` | — |
-| T3 | S4 | worker: `internal/fs/fs_test.go` | — |
+| T1 | S1 | worker: `internal/command/edit.go` | `71c3389` |
+| T2 | S2, S3 | worker: `cmd/got/main.go`, `internal/command/commander.go` | `71c3389` |
+| T3 | S4 | worker: `internal/fs/fs_test.go` | `9c3a126` |
+
+Slice boundary: two commits, 729 authored lines and 621 of them tests. T1 and T2 land
+together because both change what the CLI shows on failure, and the fs tests land alone
+because they change no code.
+
+Contract change worth naming at delivery: a failure now exits 1 (was 99) and writes to
+stderr; a usage error exits 2. `got` with no argument no longer prints flaggy's help on
+stdout — it reports `no command given; try `got --help`` on stderr and exits 2. An unknown
+subcommand is still caught by flaggy first, which prints its topic list on stdout and
+exits 2.
 
 ## Log
 
