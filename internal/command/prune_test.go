@@ -11,6 +11,18 @@ import (
 	"time"
 )
 
+// storeRoot is the sandbox's store, resolved the way a command resolves it.
+func storeRoot(t *testing.T) string {
+	t.Helper()
+
+	appDir, err := storeDir()
+	if err != nil {
+		t.Fatalf("resolving the store: %v", err)
+	}
+
+	return appDir
+}
+
 // snapshotName is a name in the format newSnapshotRoot writes, spelled out here
 // rather than derived from the tool: the stamp down to the second, a hyphen, and
 // the digits MkdirTemp appends. Pinning it in the test is what makes the
@@ -51,7 +63,7 @@ func seedSnapshot(t *testing.T) string {
 func seedNamedSnapshot(t *testing.T, name string, files int) {
 	t.Helper()
 
-	dir := filepath.Join(backupRoot(), name)
+	dir := filepath.Join(backupRoot(storeRoot(t)), name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("creating the snapshot %q: %v", name, err)
 	}
@@ -179,7 +191,7 @@ func TestPruneDryRunRemovesNothing(t *testing.T) {
 // alone, and it does not count towards --keep either.
 func TestPruneLeavesWhatIsNotASnapshotAlone(t *testing.T) {
 	_, appDir := sandbox(t)
-	root := backupRoot()
+	root := backupRoot(storeRoot(t))
 
 	oldest, middle, newest := snapshotName(1), snapshotName(2), snapshotName(3)
 	seedNamedSnapshot(t, oldest, 1)
@@ -243,7 +255,7 @@ func TestPruneDoesNotFollowASymlinkedSnapshot(t *testing.T) {
 	linked := snapshotName(4)
 	target := t.TempDir()
 	writeHomeFile(t, target, ".bashrc", "export EDITOR=vi\n")
-	if err := os.Symlink(target, filepath.Join(backupRoot(), linked)); err != nil {
+	if err := os.Symlink(target, filepath.Join(backupRoot(storeRoot(t)), linked)); err != nil {
 		t.Fatalf("creating the symbolic link: %v", err)
 	}
 
@@ -263,7 +275,7 @@ func TestPruneDoesNotFollowASymlinkedSnapshot(t *testing.T) {
 		t.Errorf("prune output = %q, want exactly %q", out, want)
 	}
 
-	if _, err := os.Lstat(filepath.Join(backupRoot(), linked)); err != nil {
+	if _, err := os.Lstat(filepath.Join(backupRoot(storeRoot(t)), linked)); err != nil {
 		t.Errorf("the symbolic link is gone: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, ".bashrc")); err != nil {
@@ -297,7 +309,7 @@ func TestPruneIgnoresMalformedSnapshotNames(t *testing.T) {
 
 	// The name is right but it is a file, so there is nothing to remove.
 	shaped := "20261201-105807-123"
-	writeHomeFile(t, backupRoot(), shaped, "not a snapshot\n")
+	writeHomeFile(t, backupRoot(storeRoot(t)), shaped, "not a snapshot\n")
 
 	out := captureStdout(t, func() {
 		cmd := &PruneCommand{keep: 1}
@@ -327,11 +339,11 @@ func TestPruneIgnoresMalformedSnapshotNames(t *testing.T) {
 
 	assertListing(t, appDir, append([]string{newest, shaped}, malformed...)...)
 	for _, name := range malformed {
-		if _, err := os.Stat(filepath.Join(backupRoot(), name)); err != nil {
+		if _, err := os.Stat(filepath.Join(backupRoot(storeRoot(t)), name)); err != nil {
 			t.Errorf("the directory `%s` is gone: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(backupRoot(), shaped)); err != nil {
+	if _, err := os.Stat(filepath.Join(backupRoot(storeRoot(t)), shaped)); err != nil {
 		t.Errorf("the file `%s` is gone: %v", shaped, err)
 	}
 }
@@ -447,7 +459,7 @@ func TestApplyDoesNotPruneSnapshots(t *testing.T) {
 		t.Errorf("snapshots after apply = %v, want the 12 seeded ones and the one apply took", left)
 	}
 	for _, name := range names {
-		if _, err := os.Stat(filepath.Join(backupRoot(), name)); err != nil {
+		if _, err := os.Stat(filepath.Join(backupRoot(storeRoot(t)), name)); err != nil {
 			t.Errorf("apply removed the snapshot `%s`: %v", name, err)
 		}
 	}
@@ -462,7 +474,7 @@ func TestApplyDoesNotPruneSnapshots(t *testing.T) {
 // neither listed nor removed as a snapshot.
 func TestRestoreListsEveryDirectoryAsBefore(t *testing.T) {
 	_, _ = sandbox(t)
-	root := backupRoot()
+	root := backupRoot(storeRoot(t))
 
 	first, second := snapshotName(1), snapshotName(2)
 	seedNamedSnapshot(t, first, 1)
@@ -496,7 +508,7 @@ func TestRestoreListsEveryDirectoryAsBefore(t *testing.T) {
 // newest one still has to survive: it is the restore point a user reaches for.
 func TestPruneKeepsTheNewerSnapshotWhenTwoShareASecond(t *testing.T) {
 	_, _ = sandbox(t)
-	root := backupRoot()
+	root := backupRoot(storeRoot(t))
 
 	stamp := snapshotName(0)[:len("20060102-150405")]
 	older := stamp + "-9999999999"

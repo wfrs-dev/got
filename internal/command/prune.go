@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // defaultKeep is how many snapshots a run keeps when --keep is not given.
@@ -56,12 +55,13 @@ func (c PruneCommand) IsUsed() bool {
 func (c PruneCommand) Execute() error {
 	// The backup directory is built from the application directory, and without
 	// one the path would be relative: a prune must never guess where the
-	// snapshots are.
-	if fs.UserAppDir() == "" {
-		return errors.New("app directory not found")
+	// snapshots are. storeDir reports what could not be resolved.
+	appDir, err := storeDir()
+	if err != nil {
+		return err
 	}
 
-	return pruneSnapshots(os.Stdout, backupRoot(), c.keptCount(), c.dryRun)
+	return pruneSnapshots(os.Stdout, backupRoot(appDir), c.keptCount(), c.dryRun)
 }
 
 // keptCount is how many snapshots a run leaves behind. The newest one is always
