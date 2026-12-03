@@ -42,10 +42,26 @@ S6. `main` reports that failure once, on stderr, with exit 1 — the code PR #18
 
 | ID | Spec | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3 | worker: `internal/fs` | — |
-| T2 | S4 | worker: `internal/paths` | — |
-| T3 | S5, S6 | worker: `internal/command`, `cmd/got` | — |
-| T4 | tests and docs | worker: `internal/fs`, `internal/paths` tests, `odd/tasks/debt-cli.md` note | — |
+| T1 | S1, S2, S3 | worker: `internal/fs` | `2d54195` |
+| T2 | S4 | worker: `internal/paths` | `2d54195` |
+| T3 | S5, S6 | worker: `internal/command` (`store.go`), `cmd/got` tests | `2d54195` |
+| T4 | tests | worker: `internal/fs`, `internal/paths`, `internal/command` tests | `2d54195` |
+
+Slice boundary: one commit, 765 authored lines. The signature change is atomic —
+`internal/fs` and `internal/paths` and the nineteen call sites have to move together or the
+module does not compile — so there is no smaller honest slice, and the review gets one
+candidate.
+
+Decisions taken while implementing, recorded because they are visible:
+
+- `main` gained no code. The failure already arrives as an error at the `exitCode` seam, so
+  a second print would have been the second error format S6 forbids.
+- The store is now created *before* the path inside it is resolved, because the real-path
+  containment check needs the root to exist.
+- `IsRepoMetadata` answers `false` when the store cannot be resolved: a predicate cannot
+  carry an error, and every command meets the store error first.
+- Flag help goes through `homeForHelp()`, which prints the empty string of an unresolvable
+  home exactly as before, so `--help` never fails.
 
 ## Log
 
