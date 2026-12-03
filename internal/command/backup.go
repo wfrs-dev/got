@@ -14,7 +14,7 @@ import (
 // backupRoot is the directory that holds one snapshot per run which overwrote
 // something. It lives in the repository's own state directory rather than in the
 // home directory, so the mirror keeps being exactly what the repository says it
-// is, and BuildPlan skips that directory so a backup is never deployed.
+// is, and buildPlan skips that directory so a backup is never deployed.
 func backupRoot() string {
 	return filepath.Join(fs.UserAppDir(), stateDirName, "backups")
 }

@@ -226,8 +226,10 @@ func TestDiffGitRunsGitDiffInTheStore(t *testing.T) {
 }
 
 // A store that is not a git repository gets an explanation, not a raw git error.
+// The store is refused before any git process starts, so the test needs no git
+// binary: PATH points at a directory that holds none.
 func TestDiffGitExplainsANonGitStore(t *testing.T) {
-	requireGit(t)
+	t.Setenv("PATH", t.TempDir())
 
 	_, _ = seedMixedStore(t)
 

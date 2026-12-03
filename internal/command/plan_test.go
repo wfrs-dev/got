@@ -1,6 +1,8 @@
 package command
 
 import (
+	"errors"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -451,6 +453,44 @@ func TestNamesAFileUsesThePlatformSeparator(t *testing.T) {
 	}
 }
 
+// S1: the summary counts the actions it names, so a plan of known actions is
+// summed without an error.
+func TestCountByActionCountsEveryKnownAction(t *testing.T) {
+	plan := Plan{
+		{Rel: ".vimrc", Action: ActionCreate},
+		{Rel: ".bashrc", Action: ActionOverwrite},
+		{Rel: ".gitconfig", Action: ActionIdentical},
+		{Rel: ".profile", Action: ActionIdentical},
+	}
+
+	create, overwrite, identical, err := plan.countByAction()
+	if err != nil {
+		t.Fatalf("countByAction() over known actions returned error: %v", err)
+	}
+	if create != 1 || overwrite != 1 || identical != 2 {
+		t.Errorf("countByAction() = (%d, %d, %d), want (1, 1, 2)", create, overwrite, identical)
+	}
+}
+
+// S1: a plan whose action the counter does not know is an invariant violation.
+// It says so loudly instead of counting the entry as identical.
+func TestCountByActionRefusesAnUnknownAction(t *testing.T) {
+	plan := Plan{
+		{Rel: ".vimrc", Action: ActionCreate},
+		{Rel: ".tmpl", Action: Action(42)},
+	}
+
+	create, overwrite, identical, err := plan.countByAction()
+	if err == nil {
+		t.Fatalf("countByAction() with an unknown action = (%d, %d, %d), want an error", create, overwrite, identical)
+	}
+	for _, want := range []string{"`.tmpl`", "42"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %s", err, want)
+		}
+	}
+}
+
 // Two destinations that differ only by case are one file on Windows and on the
 // macOS default, so a store that reaches them is refused there. Linux compares
 // byte for byte, and refusing the same store there would be a false alarm.
@@ -491,5 +531,162 @@ func TestCheckDestinationsFoldsCaseForAParentConflict(t *testing.T) {
 
 	if err := plan.checkDestinationsFor("linux"); err != nil {
 		t.Errorf("checkDestinationsFor(linux) with a case-only parent conflict = %v, want nil", err)
+	}
+}
+
+// makeUnreadable clears a path's permission bits and puts them back when the
+// test ends, so the temporary tree can still be removed and a failure message
+// still read.
+func makeUnreadable(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("making %q unreadable: %v", path, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, mode) })
+}
+
+// S5: an unreadable repository file names the store entry the user can act on,
+// and not the absolute path it was read from. S6: that path would be the same
+// file named a second time.
+func TestApplyNamesTheStoreEntryWhenTheRepositoryFileCannotBeRead(t *testing.T) {
+	if permissionBitsAreIgnored(t) {
+		t.Skip("the process reads files whose permission bits are cleared")
+	}
+
+	_, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".gitconfig", "[user]\n\tname = Someone\n")
+	makeUnreadable(t, filepath.Join(appDir, ".gitconfig"), 0o644)
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(unreadable repository file) = nil, want an error")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "`.gitconfig`") {
+		t.Errorf("error = %q, want it to name the store entry `.gitconfig`", message)
+	}
+	if strings.Contains(message, appDir) {
+		t.Errorf("error = %q, want it to omit the absolute repository path", message)
+	}
+	if !errors.Is(err, iofs.ErrPermission) {
+		t.Errorf("error = %v, want it to keep matching iofs.ErrPermission", err)
+	}
+}
+
+// S5: the same holds for a template, whose bytes are read by the renderer.
+func TestApplyNamesTheStoreEntryWhenTheTemplateCannotBeRead(t *testing.T) {
+	if permissionBitsAreIgnored(t) {
+		t.Skip("the process reads files whose permission bits are cleared")
+	}
+
+	_, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".zz-theme.conf.tmpl", "theme = dark\n")
+	makeUnreadable(t, filepath.Join(appDir, ".zz-theme.conf.tmpl"), 0o644)
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(unreadable template) = nil, want an error")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "`.zz-theme.conf.tmpl`") {
+		t.Errorf("error = %q, want it to name the store entry `.zz-theme.conf.tmpl`", message)
+	}
+	if strings.Contains(message, appDir) {
+		t.Errorf("error = %q, want it to omit the absolute repository path", message)
+	}
+}
+
+// seedUnreadableDestination creates a home directory whose `.config` cannot be
+// searched, so nothing inside it can be read, and returns an entry pointing into
+// it.
+func seedUnreadableDestination(t *testing.T) Entry {
+	t.Helper()
+
+	home, _ := sandbox(t)
+	dir := filepath.Join(home, ".config")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating the destination directory: %v", err)
+	}
+	makeUnreadable(t, dir, 0o755)
+
+	return Entry{
+		Rel:      filepath.Join(".config", "theme.conf"),
+		HomePath: filepath.Join(dir, "theme.conf"),
+	}
+}
+
+// S5: the failure is about the destination, not about the repository side. S6:
+// the destination is named once, not once by the message and once by the
+// operating system.
+func TestApplySaysWhenTheDestinationCannotBeRead(t *testing.T) {
+	if permissionBitsAreIgnored(t) {
+		t.Skip("the process reads files whose permission bits are cleared")
+	}
+
+	entry := seedUnreadableDestination(t)
+
+	_, err := entry.destination()
+	if err == nil {
+		t.Fatal("Entry.destination() with an unreadable destination = nil, want an error")
+	}
+
+	message := err.Error()
+	want := "can't read the destination `" + entry.HomePath + "`: lstat: permission denied"
+	if message != want {
+		t.Errorf("error = %q, want exactly %q", message, want)
+	}
+}
+
+// S5: comparing a destination that cannot be read says the same.
+func TestActionForSaysWhenTheDestinationCannotBeRead(t *testing.T) {
+	if permissionBitsAreIgnored(t) {
+		t.Skip("the process reads files whose permission bits are cleared")
+	}
+
+	entry := seedUnreadableDestination(t)
+
+	_, err := actionFor(entry, true)
+	if err == nil {
+		t.Fatal("actionFor() with an unreadable destination = nil, want an error")
+	}
+
+	message := err.Error()
+	want := "can't read the destination `" + entry.HomePath + "`: stat: permission denied"
+	if message != want {
+		t.Errorf("error = %q, want exactly %q", message, want)
+	}
+}
+
+// S6: a write that fails names the destination once. The temporary file the
+// operating system created beside it is an implementation detail, not a second
+// name for the file the user can act on.
+func TestApplyNamesTheDestinationOnceWhenTheWriteFails(t *testing.T) {
+	if permissionBitsAreIgnored(t) {
+		t.Skip("the process writes into a directory whose permission bits are cleared")
+	}
+
+	home, appDir := sandbox(t)
+	writeHomeFile(t, appDir, ".vimrc", "set number\n")
+
+	// Readable and searchable but not writable, so the plan is built and only the
+	// write fails.
+	if err := os.Chmod(home, 0o555); err != nil {
+		t.Fatalf("making the home directory read-only: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o755) })
+
+	err := (&ApplyCommand{}).Execute()
+	if err == nil {
+		t.Fatal("ApplyCommand.Execute(read-only home) = nil, want an error")
+	}
+
+	message := err.Error()
+	want := "can't write file `.vimrc`: can't create a temporary file for `" +
+		filepath.Join(home, ".vimrc") + "`: open: permission denied"
+	if message != want {
+		t.Errorf("error = %q, want exactly %q", message, want)
 	}
 }

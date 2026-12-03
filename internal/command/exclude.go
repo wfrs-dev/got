@@ -10,7 +10,7 @@ import (
 )
 
 // stateDirName is the directory inside the repository where got keeps its own
-// state, such as the backup snapshots. BuildPlan skips it for the same reason it
+// state, such as the backup snapshots. buildPlan skips it for the same reason it
 // skips `.git`: it describes the tool, not a dotfile to deploy.
 const stateDirName = ".got"
 
@@ -116,8 +116,7 @@ func replaceExcludeRule(path, content string) error {
 	written := false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == stateDirName || trimmed == stateDirName+"/" ||
-			trimmed == excludeRule || trimmed == snapshotRule {
+		if namesExcludeRule(trimmed, stateDirName) || namesExcludeRule(trimmed, snapshotRule) {
 			if !written {
 				out = append(out, excludeRule)
 				written = true
@@ -139,18 +138,26 @@ func replaceExcludeRule(path, content string) error {
 }
 
 // hasExcludeRule reports whether an exclude file already names the directory.
-// Comments and the two spellings git accepts for a directory are both handled,
-// so a rule the user wrote by hand is not duplicated.
+// Comments and every spelling git accepts for a directory are both handled, so a
+// rule the user wrote by hand is not duplicated.
 func hasExcludeRule(content, name string) bool {
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line == name || line == name+"/" {
+		if namesExcludeRule(line, name) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// namesExcludeRule reports whether a single exclude line names the directory.
+// git accepts a directory rule with or without its trailing slash, and a rule the
+// user wrote by hand may be in either spelling, so both count. Every function
+// that reads an exclude file matches through this one predicate.
+func namesExcludeRule(line, name string) bool {
+	return line == name || line == name+"/"
 }
