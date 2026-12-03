@@ -139,7 +139,7 @@ func TestInitClonesTheRemoteRepository(t *testing.T) {
 	_, appDir := sandboxWithoutStore(t)
 
 	out := captureStdout(t, func() {
-		if err := (&InitCommand{remote: source}).Execute(); err != nil {
+		if err := (&InitCommand{remotes: []string{source}}).Execute(); err != nil {
 			t.Errorf("InitCommand.Execute(--remote) returned error: %v", err)
 		}
 	})
@@ -163,7 +163,7 @@ func TestInitExcludesBackupsInTheClone(t *testing.T) {
 	source := repositoryWithOneFile(t, ".bashrc", "export EDITOR=vi\n")
 	_, appDir := sandboxWithoutStore(t)
 
-	if err := (&InitCommand{remote: source}).Execute(); err != nil {
+	if err := (&InitCommand{remotes: []string{source}}).Execute(); err != nil {
 		t.Fatalf("InitCommand.Execute(--remote) returned error: %v", err)
 	}
 
@@ -176,24 +176,41 @@ func TestInitExcludesBackupsInTheClone(t *testing.T) {
 	}
 }
 
-// S6: an explicitly empty --remote is what an absent one leaves, so the store is
-// started new instead of cloned.
-func TestInitTreatsAnEmptyRemoteAsNoRemote(t *testing.T) {
+// S6: `--remote ""` asks for a clone of nothing, so it is refused instead of
+// silently starting a new store; the store is not even created.
+func TestInitRefusesAnExplicitlyEmptyRemote(t *testing.T) {
 	requireGit(t)
 
 	_, appDir := sandboxWithoutStore(t)
 
-	out := captureStdout(t, func() {
-		if err := (&InitCommand{remote: ""}).Execute(); err != nil {
-			t.Errorf("InitCommand.Execute(--remote=) returned error: %v", err)
-		}
-	})
-
-	if want := "initialized a new store at " + appDir + "\n"; out != want {
-		t.Errorf("init output = %q, want %q", out, want)
+	err := (&InitCommand{remotes: []string{""}}).Execute()
+	if err == nil {
+		t.Fatal("InitCommand.Execute(--remote=) = nil, want an error")
 	}
-	if !gitRepoExists(t, appDir) {
-		t.Errorf("init left no git repository in %s", appDir)
+	if !strings.Contains(err.Error(), "--remote") {
+		t.Errorf("init error = %q, want it to name `--remote`", err)
+	}
+	if _, statErr := os.Stat(appDir); !os.IsNotExist(statErr) {
+		t.Errorf("the refused run created %s: %v", appDir, statErr)
+	}
+}
+
+// The option carries one URL, so a second one is refused instead of one of them
+// being picked silently.
+func TestInitRefusesTwoRemoteOptions(t *testing.T) {
+	requireGit(t)
+
+	_, appDir := sandboxWithoutStore(t)
+
+	err := (&InitCommand{remotes: []string{"https://example.com/a.git", "https://example.com/b.git"}}).Execute()
+	if err == nil {
+		t.Fatal("InitCommand.Execute() with two remotes = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "--remote") {
+		t.Errorf("init error = %q, want it to name `--remote`", err)
+	}
+	if _, statErr := os.Stat(appDir); !os.IsNotExist(statErr) {
+		t.Errorf("the refused run created %s: %v", appDir, statErr)
 	}
 }
 
@@ -205,7 +222,7 @@ func TestInitReportsAFailedCloneNamingTheURL(t *testing.T) {
 	_, appDir := sandboxWithoutStore(t)
 	missing := filepath.Join(t.TempDir(), "not-a-repository")
 
-	err := (&InitCommand{remote: missing}).Execute()
+	err := (&InitCommand{remotes: []string{missing}}).Execute()
 	if err == nil {
 		t.Fatal("InitCommand.Execute() with an unreachable remote = nil, want an error")
 	}
@@ -243,7 +260,7 @@ func TestInitRefusesToCloneIntoANonEmptyDirectory(t *testing.T) {
 	}
 	writeHomeFile(t, appDir, "keep.txt", "keep\n")
 
-	err := (&InitCommand{remote: source}).Execute()
+	err := (&InitCommand{remotes: []string{source}}).Execute()
 	if err == nil {
 		t.Fatal("InitCommand.Execute() into a non-empty directory = nil, want an error")
 	}
@@ -274,8 +291,8 @@ func TestInitParsesTheRemoteOptionInBothSpellings(t *testing.T) {
 		flaggy.AttachSubcommand(cmd.Setup(), 1)
 		flaggy.ParseArgs(args)
 
-		if cmd.remote != url {
-			t.Errorf("parsing %v bound remote = %q, want %q", args, cmd.remote, url)
+		if len(cmd.remotes) != 1 || cmd.remotes[0] != url {
+			t.Errorf("parsing %v bound remote = %q, want %q", args, cmd.remotes, url)
 		}
 	}
 }

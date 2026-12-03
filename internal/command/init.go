@@ -18,13 +18,18 @@ import (
 // failure, so an existing repository is reported on stderr and exits 1.
 type InitCommand struct {
 	*flaggy.Subcommand
-	remote string
+	remotes []string
 }
 
 func (c *InitCommand) Setup() *flaggy.Subcommand {
 	c.Subcommand = flaggy.NewSubcommand("init")
 	c.Description = "Create the store: clone a repository, or start a new one"
-	c.String(&c.remote, "", "remote", "Clone this repository URL into the store instead of starting a new one")
+
+	// A slice binds one element per occurrence, which is the only way to tell
+	// `--remote ""` from no `--remote` at all: a plain string flag leaves the same
+	// empty value for both, which would silently turn a request to clone into a new
+	// store.
+	c.StringSlice(&c.remotes, "", "remote", "Clone this repository URL into the store instead of starting a new one")
 
 	return c.Subcommand
 }
@@ -43,8 +48,12 @@ func (c InitCommand) Execute() error {
 		return fmt.Errorf("a git repository already exists at `%s`", appDir)
 	}
 
-	if c.remote != "" {
-		return cloneStore(appDir, c.remote)
+	remote, err := c.remoteURL()
+	if err != nil {
+		return err
+	}
+	if remote != "" {
+		return cloneStore(appDir, remote)
 	}
 
 	existed, err := fs.Exists(appDir, true)
@@ -75,6 +84,24 @@ func (c InitCommand) Execute() error {
 
 func (c InitCommand) IsUsed() bool {
 	return c.Used
+}
+
+// remoteURL answers with the repository the invocation named, and refuses an
+// option given without one. `--remote ""` asks for a clone of nothing: that is a
+// mistake a script has to see, not an absent option that starts a new store.
+func (c InitCommand) remoteURL() (string, error) {
+	switch len(c.remotes) {
+	case 0:
+		return "", nil
+	case 1:
+		if c.remotes[0] == "" {
+			return "", fmt.Errorf("`--remote` needs a repository URL")
+		}
+
+		return c.remotes[0], nil
+	default:
+		return "", fmt.Errorf("`--remote` was given %d times; give one repository URL", len(c.remotes))
+	}
 }
 
 // hasRepository reports whether dir already holds a git repository. Only a .git
