@@ -39,10 +39,27 @@ S7. In a working environment nothing a user sees changes except those messages: 
 
 | ID | Spec | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3 | worker: `internal/command` | — |
-| T2 | S4 | worker: `internal/command` tests | — |
-| T3 | S5, S6 | worker: `internal/command`, `internal/paths` | — |
-| T4 | S7 | worker: differential check | — |
+| T1 | S1, S2, S3 | worker: `internal/command` | `38a24c2` |
+| T2 | S4 | worker: `internal/command` tests | `38a24c2` |
+| T3 | S5, S6 | worker: `internal/command`, `internal/paths` | `38a24c2` |
+| T4 | S7 | worker: differential check | `38a24c2` |
+
+Slice boundary: one commit, 464 authored lines. The message rewrite is one change in
+`pathless` plus its call sites, so it does not split further without leaving call sites
+saying two things at once.
+
+Decisions taken while implementing, recorded because they are visible:
+
+- `pathless` replaces the wrapped `os` error with `<op>: <cause>`, so an unreadable
+  template now says `open: permission denied` and no longer repeats `can't read template`.
+  That is the price of one path per sentence, and the cause stays wrapped for `errors.Is`.
+- The symlink-escape message names the tree-relative entry and still names the absolute
+  target: the target is the point of the message.
+- `internal/fs.Copy`'s own errors were left alone (out of this slice); the command layer
+  simply stops adding the entry name on top of them.
+- Unreachable-by-fault-injection sites (the stat branch, `readlink`, the "outside the home
+  directory" message) got the same treatment without a test of their own; S2 and S3 have no
+  injection seam and are verified structurally plus by the differential.
 
 ## Log
 
