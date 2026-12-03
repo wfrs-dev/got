@@ -28,8 +28,12 @@ S5. After a successful clone, `.got/backups/` is added to the clone's
 appear as untracked files in a store that tracks its own dotfiles. (Decision
 L2: "Sí, excluir .got/backups/ en el clon".)
 
-S6. `--remote` with an empty value is refused instead of cloning nothing:
-`got init: \`--remote\` needs a repository URL`, exit 1.
+S6. `--remote` given without a repository URL is refused by name, and so is a
+second `--remote`: `got init: \`--remote\` needs a repository URL`, exit 1. The
+store is not created. The option is bound as a slice so an absent option (zero
+values) is distinguishable from an explicitly empty one (one empty value); a
+plain string flag cannot tell them apart. (Corrected after native review
+`review-56be56f82e60e7ce`, finding `R3-001`.)
 
 S7. The URL is not validated by shape — `git clone` is the validator, and a
 repository it cannot reach is reported with the URL named and exit 1. Git's own
@@ -94,12 +98,19 @@ already-exists case is a refusal — message on stderr, exit 1 — so a script c
 tell that nothing was created. The test now asserts the error names the store,
 that stdout stays empty, and that `HEAD` did not move.
 
-L4 (2026-12-03, evidence from the implementation): flaggy binds a flag's value
-only when the option is present, and an absent option leaves the zero value, so
-`--remote ""` and no `--remote` at all are the same string. S6 records that as
-the behavior instead of inventing a presence check. Verified from the module
-source: `Subcommand.String` only stores the flag, and `add` keeps the empty short
-name, which the completion code already guards with `len(ShortName) > 0`.
+L4 (2026-12-03, superseded by L8): flaggy binds a flag's value only when the
+option is present, and an absent option leaves the zero value, so with a plain
+string flag `--remote ""` and no `--remote` at all are the same string. That was
+recorded as behavior; L8 records why it became a defect instead.
+
+L8 (2026-12-03, native review `review-56be56f82e60e7ce`, BLOCKER `R3-001`,
+deterministic and not refuted): treating an explicit empty `--remote` as an
+absent one silently turns a request to clone into a new store, and a script
+cannot tell the two apart. The option is now `flaggy.StringSlice`, which holds one
+element per occurrence: absent → zero, `--remote ""` → one empty, `--remote a
+--remote b` → two. The empty value and the repeated option are both refused. The
+correction is `d6616e0`; tests assert the error names `--remote` and that the
+store directory is not even created.
 
 L5 (2026-12-03, verification): `gofmt -l`, `build`, `vet` and `test ./... -count=1`
 clean; the nine init tests green at `-count=20`. End to end with the built binary
@@ -118,3 +129,11 @@ The user chose to abandon the lineage (`reason: operator_disposition`, actor
 receipt. `R3-002` stays recorded as a follow-up: `hasRepository` accepts only a
 `.git` directory, so a worktree store whose `.git` is a file, or an empty
 metadata directory, is misread.
+
+L9 (2026-12-03, review disposition): the second lineage, `review-56be56f82e60e7ce`
+(tier high, 578 lines), ran the three lenses plus the refuter, raised `R3-001` as
+a BLOCKER, accepted the 88-line correction plan and then could not validate it:
+the `provider_targeted_validator` slot rejected its own freshly issued binding on
+the first submission with `collectBinding is missing or stale for current STATUS`.
+The same slot failed the same way on `review-d8ca728720eb92db` after a successful
+forecast, so this is a defect of that slot rather than of the candidate.
