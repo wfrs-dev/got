@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/wfrs-dev/got/internal/fs"
@@ -28,9 +29,14 @@ func sandbox(t *testing.T) (home, appDir string) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 
-	appDir = fs.UserAppDir()
-	if appDir == "" {
-		t.Fatal("sandbox app directory could not be resolved")
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		t.Fatalf("sandbox app directory could not be resolved: %v", err)
+	}
+	// The store is created by the command that writes to it, so a test that
+	// resolves inside it asks for it explicitly, exactly as a command does.
+	if err := fs.EnsureStore(); err != nil {
+		t.Fatalf("creating the sandbox store: %v", err)
 	}
 
 	return home, appDir
@@ -176,9 +182,9 @@ func TestResolveRejectsAbsoluteRepositoryPathInsideHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
 
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		t.Fatal("app directory could not be resolved")
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		t.Fatalf("app directory could not be resolved: %v", err)
 	}
 
 	if repoPath, homePath, err := Resolve(filepath.Join(appDir, ".gitconfig")); !errors.Is(err, ErrNotRelative) {
@@ -341,5 +347,100 @@ func TestIsRepoMetadata(t *testing.T) {
 		if got := IsRepoMetadata(filepath.Join(appDir, rel)); got != want {
 			t.Errorf("IsRepoMetadata(%q) = %v, want %v", rel, got, want)
 		}
+	}
+}
+
+// unresolvable points every variable the home and the store are read from at
+// nothing, so resolution has no root to build on.
+func unresolvable(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+}
+
+// S4: a resolution that has nothing to resolve against reports the failure
+// instead of joining an empty root, and the message names what to set.
+func TestResolutionReportsAnUnresolvableEnvironment(t *testing.T) {
+	unresolvable(t)
+
+	homeVariable := "HOME"
+	storeVariable := "XDG_DATA_HOME"
+	switch runtime.GOOS {
+	case "windows":
+		homeVariable = "USERPROFILE"
+		storeVariable = "LOCALAPPDATA"
+	case "darwin":
+		storeVariable = "HOME"
+	}
+
+	cases := []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{name: "Clean", want: homeVariable, call: func() error {
+			_, err := Clean("~/.gitconfig")
+			return err
+		}},
+		{name: "ResolveHome", want: homeVariable, call: func() error {
+			_, err := ResolveHome(".gitconfig")
+			return err
+		}},
+		{name: "Resolve", want: storeVariable, call: func() error {
+			_, _, err := Resolve(".gitconfig")
+			return err
+		}},
+		{name: "ResolveRepo", want: storeVariable, call: func() error {
+			_, err := ResolveRepo(".gitconfig")
+			return err
+		}},
+		{name: "ResolveInput", want: homeVariable, call: func() error {
+			_, _, err := ResolveInput(".gitconfig")
+			return err
+		}},
+		{name: "ResolveRepoInput", want: homeVariable, call: func() error {
+			_, err := ResolveRepoInput(".gitconfig")
+			return err
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil {
+				t.Fatalf("%s() resolved against an unresolvable environment, want an error", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s() error = %q, want it to name `%s`", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+// S5: a symlink escape names the path inside the tree the user can act on, not
+// only the absolute paths involved.
+func TestResolveNamesTheRelativePathInASymlinkEscape(t *testing.T) {
+	_, appDir := sandbox(t)
+	outside := t.TempDir()
+
+	if err := os.Symlink(outside, filepath.Join(appDir, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	rel := filepath.Join(".config", "newfile")
+	_, _, err := Resolve(rel)
+	if !errors.Is(err, ErrSymlinkEscape) {
+		t.Fatalf("Resolve(%q) = %v, want ErrSymlinkEscape", rel, err)
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "`"+rel+"`") {
+		t.Errorf("error = %q, want it to name `%s`", message, rel)
+	}
+	if strings.Contains(message, appDir) {
+		t.Errorf("error = %q, want it to omit the absolute repository path", message)
 	}
 }

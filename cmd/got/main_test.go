@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/wfrs-dev/got/internal/command"
+	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // captureStdout runs fn while collecting everything written to os.Stdout, so a
@@ -98,5 +100,37 @@ func TestExitCodeReportsFailuresOnStderrOnly(t *testing.T) {
 				t.Errorf("stdout = %q, want a failure never written to stdout", stdout)
 			}
 		})
+	}
+}
+
+// S6: a store the environment cannot name reaches the exit seam as the single
+// failure it is -- one line on stderr, exit code 1, nothing on stdout -- instead
+// of a command building a path from an empty root.
+func TestExitCodeReportsAnUnresolvableStore(t *testing.T) {
+	for _, variable := range []string{"HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA"} {
+		t.Setenv(variable, "")
+	}
+
+	resolveErr := fs.EnsureStore()
+	if resolveErr == nil {
+		t.Fatal("EnsureStore() = nil, want an error when the store cannot be resolved")
+	}
+
+	var stderr bytes.Buffer
+
+	stdout := captureStdout(t, func() {
+		if got := exitCode(resolveErr, &stderr); got != 1 {
+			t.Errorf("exitCode(unresolvable store) = %d, want 1", got)
+		}
+	})
+
+	if want := resolveErr.Error() + "\n"; stderr.String() != want {
+		t.Errorf("stderr = %q, want the failure reported once as %q", stderr.String(), want)
+	}
+	if got := strings.Count(stderr.String(), "\n"); got != 1 {
+		t.Errorf("stderr holds %d line(s), want exactly one", got)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want a failure never written to stdout", stdout)
 	}
 }

@@ -7,16 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // backupRoot is the directory that holds one snapshot per run which overwrote
 // something. It lives in the repository's own state directory rather than in the
 // home directory, so the mirror keeps being exactly what the repository says it
-// is, and BuildPlan skips that directory so a backup is never deployed.
-func backupRoot() string {
-	return filepath.Join(fs.UserAppDir(), stateDirName, "backups")
+// is, and buildPlan skips that directory so a backup is never deployed.
+func backupRoot(appDir string) string {
+	return filepath.Join(appDir, stateDirName, "backups")
 }
 
 // overwriteCount is how many destinations the run replaces, which is what the
@@ -107,14 +105,19 @@ func isSnapshotName(name string) bool {
 // newSnapshotRoot creates an empty snapshot directory under backupRoot and
 // returns it.
 func newSnapshotRoot() (string, error) {
-	root := backupRoot()
+	appDir, err := storeDir()
+	if err != nil {
+		return "", err
+	}
+
+	root := backupRoot(appDir)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", fmt.Errorf("can't create the backup directory `%s`: %w", root, err)
 	}
 
 	// The snapshots live inside the repository, so the repository is told to
 	// ignore them. A store that cannot be told is still backed up.
-	if err := excludeStateDir(fs.UserAppDir()); err != nil {
+	if err := excludeStateDir(appDir); err != nil {
 		fmt.Printf("warning: can't add `%s` to the repository's exclude file: %v\n", stateDirName, err)
 	}
 

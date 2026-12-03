@@ -1,11 +1,9 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // StatusCommand reports what apply would do, without doing it.
@@ -25,7 +23,7 @@ func (c StatusCommand) IsUsed() bool {
 }
 
 func (c StatusCommand) Execute() error {
-	plan, err := buildReport()
+	plan, _, err := buildReport()
 	if err != nil {
 		return err
 	}
@@ -37,7 +35,11 @@ func (c StatusCommand) Execute() error {
 		return nil
 	}
 
-	create, overwrite, identical := plan.countByAction()
+	create, overwrite, identical, err := plan.countByAction()
+	if err != nil {
+		return err
+	}
+
 	for _, entry := range plan {
 		// The store entry is named because that is the file the user edits; the
 		// home path is what apply would touch. diff uses the same line so a
@@ -52,27 +54,46 @@ func (c StatusCommand) Execute() error {
 // buildReport is the plan both reporting commands read, and the only place they
 // share. Building it renders every template in memory, so a store that cannot be
 // applied cannot be reported either.
-func buildReport() (Plan, error) {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return nil, errors.New("app directory not found")
+//
+// The store it resolved travels back with the plan: a report that asks git about
+// the repository asks the one the plan came from, instead of resolving it a
+// second time and hoping the answer is the same.
+func buildReport() (Plan, string, error) {
+	appDir, err := storeDir()
+	if err != nil {
+		return nil, "", err
 	}
 
-	return BuildStorePlan(appDir)
+	plan, err := BuildStorePlan(appDir)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return plan, appDir, nil
 }
 
 // countByAction is how many entries each action covers, for the summary line.
-func (p Plan) countByAction() (create, overwrite, identical int) {
+//
+// Every action the plan can hold is named here. An action this version does not
+// know is an invariant violation, not an unchanged file: counting it as
+// identical would report a plan that writes nothing while apply writes.
+func (p Plan) countByAction() (create, overwrite, identical int, err error) {
 	for _, entry := range p {
 		switch entry.Action {
 		case ActionCreate:
 			create++
 		case ActionOverwrite:
 			overwrite++
-		default:
+		case ActionIdentical:
 			identical++
+		default:
+			return 0, 0, 0, fmt.Errorf(
+				"store entry `%s` holds action %d, which this version does not know",
+				entry.Rel,
+				int(entry.Action),
+			)
 		}
 	}
 
-	return create, overwrite, identical
+	return create, overwrite, identical, nil
 }

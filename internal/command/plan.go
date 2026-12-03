@@ -149,14 +149,17 @@ func BuildStorePlan(appDir string) (Plan, error) {
 		return nil, err
 	}
 
-	return BuildPlan(appDir, data)
+	return buildPlan(appDir, data)
 }
 
-// BuildPlan walks the repository, resolves every file's mirrored pair, renders
+// buildPlan walks the repository, resolves every file's mirrored pair, renders
 // the templates in memory and compares each destination. Building the whole plan
 // before writing anything is what stops a broken template from leaving half the
 // repository already applied.
-func BuildPlan(appDir string, data any) (Plan, error) {
+//
+// It is unexported on purpose: BuildStorePlan is the one entry point, so no
+// caller can build a plan that skips reading the store's data file.
+func buildPlan(appDir string, data any) (Plan, error) {
 	var rels []string
 
 	err := filepath.WalkDir(appDir, func(path string, d iofs.DirEntry, walkErr error) error {
@@ -338,7 +341,7 @@ func buildEntry(rel string, data any) (Entry, error) {
 
 	info, err := os.Stat(repoPath)
 	if err != nil {
-		return Entry{}, fmt.Errorf("can't read `%s`: %w", rel, err)
+		return Entry{}, fmt.Errorf("can't read the store entry `%s`: %w", rel, pathless(err))
 	}
 
 	entry := Entry{
@@ -357,14 +360,14 @@ func buildEntry(rel string, data any) (Entry, error) {
 	case regular && isTemplate(rel):
 		content, err := template.RenderFile(repoPath, data)
 		if err != nil {
-			return Entry{}, fmt.Errorf("can't render file `%s`: %w", rel, err)
+			return Entry{}, fmt.Errorf("can't render the store entry `%s`: %w", rel, pathless(err))
 		}
 		entry.Kind = KindRender
 		entry.Content = content
 	case regular:
 		content, err := os.ReadFile(repoPath)
 		if err != nil {
-			return Entry{}, fmt.Errorf("can't read `%s`: %w", rel, err)
+			return Entry{}, fmt.Errorf("can't read the store entry `%s`: %w", rel, pathless(err))
 		}
 		entry.Content = content
 	}
@@ -378,6 +381,26 @@ func buildEntry(rel string, data any) (Entry, error) {
 	return entry, nil
 }
 
+// pathless returns err with the path the operating system attached to it
+// removed, so a message that names the file the user can act on does not name
+// the same file a second time, in a spelling the user never typed.
+//
+// The operation and the cause are kept, and the cause stays wrapped, so the
+// sentinels it carries still match with errors.Is.
+func pathless(err error) error {
+	var pathErr *iofs.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		return fmt.Errorf("%s: %w", linkErr.Op, linkErr.Err)
+	}
+
+	return err
+}
+
 // actionFor compares the plan entry with its destination.
 func actionFor(entry Entry, regular bool) (Action, error) {
 	info, err := os.Stat(entry.HomePath)
@@ -385,7 +408,7 @@ func actionFor(entry Entry, regular bool) (Action, error) {
 		return ActionCreate, nil
 	}
 	if err != nil {
-		return ActionIdentical, fmt.Errorf("can't read `%s`: %w", entry.Rel, err)
+		return ActionIdentical, fmt.Errorf("can't read the destination `%s`: %w", entry.HomePath, pathless(err))
 	}
 	if info.IsDir() {
 		return ActionIdentical, fmt.Errorf("can't write file `%s`: the destination is a directory", entry.Rel)
@@ -461,15 +484,17 @@ func (p Plan) Report(w io.Writer) {
 
 func (e Entry) write() error {
 	if err := os.MkdirAll(filepath.Dir(e.HomePath), 0o755); err != nil {
-		return fmt.Errorf("can't create directory for `%s`: %w", e.HomePath, err)
+		return fmt.Errorf("can't create directory for `%s`: %w", e.HomePath, pathless(err))
 	}
 
 	// An irregular repository entry, such as a symbolic link, has no content the
 	// plan could write, so it keeps the copy path. That path is out of scope for
 	// the inode replacement below.
 	if !e.Regular {
+		// The entry is not named here: Plan.Apply already names the file the user
+		// can act on, and repeating it would say the same name twice in one sentence.
 		if err := fs.Copy(e.RepoPath, e.HomePath); err != nil {
-			return fmt.Errorf("can't copy file `%s`: %w", e.Rel, err)
+			return fmt.Errorf("can't copy: %w", err)
 		}
 
 		return nil
@@ -519,12 +544,12 @@ func (e Entry) replace() error {
 func writeReplacing(dest string, content []byte, mode os.FileMode, label string) error {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("can't create directory for `%s`: %w", label, err)
+		return fmt.Errorf("can't create directory for `%s`: %w", label, pathless(err))
 	}
 
 	tmp, err := os.CreateTemp(dir, ".got-tmp-"+filepath.Base(dest)+"-*")
 	if err != nil {
-		return fmt.Errorf("can't create a temporary file for `%s`: %w", label, err)
+		return fmt.Errorf("can't create a temporary file for `%s`: %w", label, pathless(err))
 	}
 	tmpPath := tmp.Name()
 
@@ -532,23 +557,23 @@ func writeReplacing(dest string, content []byte, mode os.FileMode, label string)
 	closeErr := tmp.Close()
 	if writeErr != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", label, writeErr)
+		return fmt.Errorf("can't write `%s`: %w", label, pathless(writeErr))
 	}
 	if closeErr != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", label, closeErr)
+		return fmt.Errorf("can't write `%s`: %w", label, pathless(closeErr))
 	}
 
 	// The mode is applied before the rename, so the destination never appears
 	// with the temporary file's own mode.
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", label, err)
+		return fmt.Errorf("can't write `%s`: %w", label, pathless(err))
 	}
 
 	if err := os.Rename(tmpPath, dest); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("can't write `%s`: %w", label, err)
+		return fmt.Errorf("can't write `%s`: %w", label, pathless(err))
 	}
 
 	return nil
@@ -568,7 +593,7 @@ func (e Entry) destination() (string, error) {
 			return e.HomePath, nil
 		}
 
-		return "", fmt.Errorf("can't read `%s`: %w", e.HomePath, err)
+		return "", fmt.Errorf("can't read the destination `%s`: %w", e.HomePath, pathless(err))
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
 		return e.HomePath, nil
@@ -576,7 +601,7 @@ func (e Entry) destination() (string, error) {
 
 	link, err := os.Readlink(e.HomePath)
 	if err != nil {
-		return "", fmt.Errorf("can't read the symbolic link `%s`: %w", e.HomePath, err)
+		return "", fmt.Errorf("can't read the symbolic link `%s`: %w", e.HomePath, pathless(err))
 	}
 
 	target := link
@@ -601,8 +626,8 @@ func (e Entry) destination() (string, error) {
 // yet, so it cannot be resolved; a `..` escape spelled out in a link is what it
 // has to catch.
 func staysInsideHome(path string) bool {
-	home := fs.UserHomeDir()
-	if home == "" {
+	home, err := fs.UserHomeDir()
+	if err != nil || home == "" {
 		return false
 	}
 

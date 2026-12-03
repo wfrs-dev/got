@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/integrii/flaggy"
+	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // UsageError reports that the invocation itself was wrong -- the subcommand is
@@ -16,6 +17,18 @@ type UsageError struct {
 
 func (e *UsageError) Error() string {
 	return e.Message
+}
+
+// homeForHelp is the home directory a flag description names. Help text is
+// printed before any command runs, so an unresolvable home must not fail the
+// invocation: the command reports the same failure when it runs.
+func homeForHelp() string {
+	home, err := fs.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	return home
 }
 
 type Commander interface {

@@ -51,9 +51,10 @@ func (c RestoreCommand) IsUsed() bool {
 }
 
 func (c RestoreCommand) Execute() error {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return errors.New("app directory not found")
+	// The snapshots live in the store, so the store is created before one is
+	// looked for.
+	if _, err := storeDir(); err != nil {
+		return err
 	}
 
 	// With no snapshot named, the command answers the question it would otherwise
@@ -200,7 +201,12 @@ func snapshotPath(name string) (string, error) {
 		return "", fmt.Errorf("`%s` is not a snapshot name; run `got restore` to list them", name)
 	}
 
-	path := filepath.Join(backupRoot(), name)
+	appDir, err := storeDir()
+	if err != nil {
+		return "", err
+	}
+
+	path := filepath.Join(backupRoot(appDir), name)
 
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() {
@@ -260,14 +266,21 @@ func matchSnapshotFile(rels []string, input string) (string, error) {
 // listSnapshots reports the snapshots that exist, newest last, with the number of
 // files each one holds.
 func listSnapshots(w io.Writer) error {
-	entries, err := os.ReadDir(backupRoot())
+	appDir, err := storeDir()
+	if err != nil {
+		return err
+	}
+
+	root := backupRoot(appDir)
+
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		if errors.Is(err, iofs.ErrNotExist) {
 			fmt.Fprintln(w, "no backups yet: they are taken before apply overwrites a file")
 			return nil
 		}
 
-		return fmt.Errorf("can't read the backup directory `%s`: %w", backupRoot(), err)
+		return fmt.Errorf("can't read the backup directory `%s`: %w", root, err)
 	}
 
 	count := 0
@@ -279,7 +292,7 @@ func listSnapshots(w io.Writer) error {
 			continue
 		}
 
-		rels, err := snapshotFiles(filepath.Join(backupRoot(), entry.Name()))
+		rels, err := snapshotFiles(filepath.Join(root, entry.Name()))
 		if err != nil {
 			return err
 		}

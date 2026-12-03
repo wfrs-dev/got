@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // DiffCommand reports the files apply would change, and can hand the content
@@ -32,7 +31,7 @@ func (c DiffCommand) IsUsed() bool {
 }
 
 func (c DiffCommand) Execute() error {
-	plan, err := buildReport()
+	plan, store, err := buildReport()
 	if err != nil {
 		return err
 	}
@@ -52,7 +51,8 @@ func (c DiffCommand) Execute() error {
 
 	if c.git {
 		fmt.Println("\n--- git diff in the repository ---")
-		return gitDiff(fs.UserAppDir(), os.Stdout)
+		// The store the report already resolved, so it is looked up once.
+		return gitDiff(store, os.Stdout)
 	}
 
 	fmt.Println("run `got diff --git` to see the repository's own uncommitted changes with `git diff`")
