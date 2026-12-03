@@ -1,0 +1,150 @@
+package command
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/integrii/flaggy"
+	"github.com/wfrs-dev/got/internal/fs"
+)
+
+// InitCommand creates the store: it clones a repository the user already has, or
+// starts a new one to add the configurations that are required to.
+//
+// It is the only command that decides between cloning and initializing, so it is
+// also the only one that reports "nothing to do" as a success: a store that
+// already holds a repository is left exactly as it is.
+type InitCommand struct {
+	*flaggy.Subcommand
+	remote string
+}
+
+func (c *InitCommand) Setup() *flaggy.Subcommand {
+	c.Subcommand = flaggy.NewSubcommand("init")
+	c.Description = "Create the store: clone a repository, or start a new one"
+	c.String(&c.remote, "", "remote", "Clone this repository URL into the store instead of starting a new one")
+
+	return c.Subcommand
+}
+
+func (c InitCommand) Execute() error {
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		return err
+	}
+
+	// An existing repository wins over both remaining paths: a requested clone
+	// would find its own files in the way, and a `git init` would rewrite nothing
+	// useful, so the honest answer is that the store is already there.
+	if hasRepository(appDir) {
+		fmt.Printf("a git repository already exists at %s; nothing to do\n", appDir)
+
+		return nil
+	}
+
+	if c.remote != "" {
+		return cloneStore(appDir, c.remote)
+	}
+
+	existed, err := fs.Exists(appDir, true)
+	if err != nil {
+		return fmt.Errorf("can't read the store directory `%s`: %w", appDir, err)
+	}
+	if !existed {
+		if err := fs.EnsureStore(); err != nil {
+			return err
+		}
+	}
+
+	if err := initializeRepository(appDir); err != nil {
+		return err
+	}
+
+	// The message names which of the two outcomes happened: a store that was
+	// created, or a directory that already held files and gained a repository.
+	if existed {
+		fmt.Printf("initialized a git repository in %s\n", appDir)
+
+		return nil
+	}
+	fmt.Printf("initialized a new store at %s\n", appDir)
+
+	return nil
+}
+
+func (c InitCommand) IsUsed() bool {
+	return c.Used
+}
+
+// hasRepository reports whether dir already holds a git repository. Only a .git
+// directory counts: a .git file is a worktree or submodule pointer, which is not a
+// store got created, and it is the same rule excludeStateDir applies.
+func hasRepository(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, ".git"))
+
+	return err == nil && info.IsDir()
+}
+
+// cloneStore clones url into the store directory. The directory is created first,
+// because git only creates the last element of the path, and it has to be empty
+// for the clone to own it: cloning over configurations already copied there would
+// either fail halfway or hide them.
+func cloneStore(appDir, url string) error {
+	if err := fs.EnsureStore(); err != nil {
+		return err
+	}
+
+	empty, err := isEmptyDir(appDir)
+	if err != nil {
+		return fmt.Errorf("can't read the store directory `%s`: %w", appDir, err)
+	}
+	if !empty {
+		return fmt.Errorf("can't clone into `%s`: the directory exists and is not empty", appDir)
+	}
+
+	// The streams are inherited so git's own progress and its credential prompt
+	// reach the terminal, and the environment drops every GIT_* variable that would
+	// point the clone somewhere other than the store.
+	cmd := exec.Command("git", "clone", url, appDir)
+	cmd.Env = storeEnvironment()
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("can't clone `%s` into `%s`: %w", url, appDir, err)
+	}
+
+	// A store that tracks its own dotfiles must not show the snapshots as
+	// untracked, which is the rule `apply` already writes into the same file.
+	if err := excludeStateDir(appDir); err != nil {
+		return err
+	}
+
+	fmt.Printf("cloned %s into %s\n", url, appDir)
+
+	return nil
+}
+
+func initializeRepository(dir string) error {
+	cmd := exec.Command("git", "init", "--quiet", dir)
+	cmd.Env = storeEnvironment()
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("can't initialize a git repository in `%s`: %w", dir, err)
+	}
+
+	return nil
+}
+
+func isEmptyDir(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+
+	return len(entries) == 0, nil
+}

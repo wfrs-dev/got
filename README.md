@@ -2,14 +2,15 @@
 
 `got` keeps your dotfiles in one directory and mirrors them into your home
 directory. The store is the copy you edit, review and commit; `$HOME` is where
-the files are used. A new machine is one `git clone` and one `got apply` away
-from feeling like home.
+the files are used. A new machine is one `got init --remote <url>` and one
+`got apply` away from feeling like home.
 
 ## Quick path
 
 ```bash
 go build -o got ./cmd/got
 
+got init --remote <url>         # clone your store; plain `got init` starts a new one
 got add .config/nvim/init.lua   # register a file the store does not have yet
 got copy .bashrc                # send a home file into the store
 got status                      # what would apply do here
@@ -44,6 +45,7 @@ accepted in either spelling.
 
 | Command | What it does |
 |---|---|
+| `got init [--remote <url>]` | Creates the store: clones `<url>` into it, or starts a new git repository when the option is absent. Reports a store that already holds a repository and changes nothing. |
 | `got add <path>` | Creates an empty file in the store so a new dotfile can be written there. Refuses when it already exists, and never touches `$HOME`. |
 | `got copy <path>` | Copies a home file or directory into the store. Refuses to replace a store entry that already exists unless `--force` is given. |
 | `got edit` | Picks a stored file and opens it with `$EDITOR`. |
@@ -52,6 +54,12 @@ accepted in either spelling.
 | `got diff [--git]` | Reports the files `apply` would change, and can run `git diff` in the store. Writes nothing. |
 | `got restore [<snapshot>] [<path>]` | Lists the snapshots, restores one whole, or restores a single file. |
 | `got prune [--keep N] [--dry-run]` | Removes all but the newest `N` backup snapshots, `10` by default; the newest one is always kept. |
+
+`got init` creates the store where the repository lives. With `--remote <url>` it
+clones that repository; without it, it starts a new one to add the configurations
+you need. It never overwrites: a store that already holds a repository is reported
+and left alone, and a directory that holds files is not cloned into — plain
+`got init` adds the repository to that directory instead, keeping what is there.
 
 `status` answers "what would `apply` do here" and includes the entries that already
 match, so a store you just applied reads back as unchanged. `diff` answers the

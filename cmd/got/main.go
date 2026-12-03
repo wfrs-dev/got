@@ -15,6 +15,7 @@ func main() {
 	app := command.NewApplication("got", Version)
 	app.Description("An ultra-lightweight Dotfiles manager")
 
+	app.AddCommand(&command.InitCommand{})
 	app.AddCommand(&command.EditCommand{})
 	app.AddCommand(&command.AddCommand{})
 	app.AddCommand(&command.CopyCommand{})
