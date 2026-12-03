@@ -18,8 +18,10 @@ S3. `cmd/got` decides that code through one small function a test can call, inst
 
 S4. `internal/fs` gets tests for the behavior it has today: how the home and the store
     directory are resolved per platform and per environment, `Exists` in its three
-    outcomes, `Copy`, `Touch`, and the editor choice. Tests run with an isolated `HOME`
-    and `XDG_DATA_HOME`; nothing touches the real home.
+    outcomes, `Copy`, `Touch`, `PrettyPath`, and the editor name the package chooses.
+    Tests run with an isolated `HOME`, `USERPROFILE` and `XDG_DATA_HOME`; nothing touches
+    the real home. `Editor`'s process launch itself stays unobserved: it runs a real
+    editor, and the choice it makes is what `EditorName` exposes.
 
 S5. `apply`, `restore`, `status`, `diff` and the report formats keep their current
     behavior and messages; only S2 changes what a caller sees on failure.
@@ -40,6 +42,7 @@ S5. `apply`, `restore`, `status`, `diff` and the report formats keep their curre
 | T2 | S2, S3 | worker: `cmd/got/main.go`, `internal/command/commander.go` | `71c3389` |
 | T3 | S4 | worker: `internal/fs/fs_test.go` | `9c3a126` |
 | T4 | S1 (same file) | parent: `internal/command/edit.go`, cancelled selection | `8cdd66b` |
+| T5 | S4, review advisories | parent: `internal/fs`, `commander_test.go`, platform guards | — |
 
 Slice boundary: four commits, 791 authored lines and most of them tests. T4 is the second
 half of the `edit` defect class — cancelling the finder, or an empty store, started the
@@ -64,3 +67,20 @@ one ~400-line slice. Reading the callers showed `UserHomeDir`/`UserAppDir` are c
 `internal/paths` and from every command, so changing their signature reaches the path
 containment logic that took two review rounds to settle. That part is moved out to its own
 slice and this document keeps only what is small and observable.
+
+L3 (2026-12-02, native review `review-451b331c990f5bd8`, tier medium, **approved** with
+authority burned): one BLOCKER was refuted by the refuter — it claimed a real unknown
+subcommand now reaches `Run`'s usage error, which `flaggy` prevents by exiting on its own
+first — and seven advisories came back non-blocking. T5 closes five of them, all cheap:
+
+- `isolate` set `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA` but not `USERPROFILE`, which is
+  what Windows resolves the home from, so `PrettyPath`'s test could read the real profile.
+- `PrettyPath(home)` returned `"~/."` and the test accepted any `~/…`, so the assertion now
+  demands exactly `"~"` and the function returns it.
+- exact mode assertions are a POSIX notion: Windows reports `0666` for any writable file, so
+  the two copy tests guard them by `GOOS`.
+- S4 claimed editor coverage `internal/fs` did not have; `EditorName` is now a seam and the
+  claim matches what the tests show.
+- the `Run` fallback test is named for what it proves, with a comment naming `flaggy`.
+
+Still open and accepted: nothing from this review.

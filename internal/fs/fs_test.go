@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 )
@@ -37,7 +36,11 @@ func isolate(t *testing.T) sandbox {
 		}
 	}
 
+	// HOME is what this package reads on darwin and linux; USERPROFILE is what
+	// Windows resolves it from, so both point at the sandbox and no test can fall
+	// back to the real profile.
 	t.Setenv("HOME", env.home)
+	t.Setenv("USERPROFILE", env.home)
 	t.Setenv("XDG_DATA_HOME", env.data)
 	t.Setenv("LOCALAPPDATA", env.localAppData)
 
@@ -233,7 +236,9 @@ func TestCopyCopiesFileContentAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stating the copy: %v", err)
 	}
-	if want := os.FileMode(0o640); info.Mode().Perm() != want {
+	// Windows keeps only a read-only bit, so it reports 0666 whatever the source
+	// mode was; there the mode is not an observable of a copy.
+	if want := os.FileMode(0o640); runtime.GOOS != "windows" && info.Mode().Perm() != want {
 		t.Errorf("copied file mode = %v, want %v", info.Mode().Perm(), want)
 	}
 }
@@ -283,7 +288,7 @@ func TestCopyCopiesDirectoryTree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stating copy of %q: %v", rel, err)
 		}
-		if info.Mode().Perm() != file.mode {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != file.mode {
 			t.Errorf("copied mode of %q = %v, want %v", rel, info.Mode().Perm(), file.mode)
 		}
 	}
@@ -354,7 +359,44 @@ func TestPrettyPathShortensOnlyPathsInsideHome(t *testing.T) {
 		t.Errorf("PrettyPath(%q) = %q, want it unchanged", outside, got)
 	}
 
-	if got := PrettyPath(env.home); !strings.HasPrefix(got, "~/") && got != "~" {
-		t.Errorf("PrettyPath(home) = %q, want a form relative to the home directory", got)
+	if got := PrettyPath(env.home); got != "~" {
+		t.Errorf("PrettyPath(home) = %q, want %q", got, "~")
 	}
+}
+
+// The editor is chosen from the environment before the platform default, which is
+// the one thing a caller can rely on without a terminal in the way.
+func TestEditorNamePrefersEditorThenVisualThenTheDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		editor  string
+		visual  string
+		want    string
+		comment string
+	}{
+		{name: "editor wins", editor: "nvim", visual: "nano", want: "nvim"},
+		{name: "visual when editor is unset", visual: "nano", want: "nano"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EDITOR", tc.editor)
+			t.Setenv("VISUAL", tc.visual)
+
+			if got := EditorName(); got != tc.want {
+				t.Errorf("EditorName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("platform default", func(t *testing.T) {
+		t.Setenv("EDITOR", "")
+		t.Setenv("VISUAL", "")
+
+		want := "vi"
+		if runtime.GOOS == "windows" {
+			want = "notepad"
+		}
+		if got := EditorName(); got != want {
+			t.Errorf("EditorName() = %q, want %q", got, want)
+		}
+	})
 }

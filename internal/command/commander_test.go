@@ -31,8 +31,11 @@ func withArgs(t *testing.T, args ...string) {
 	t.Cleanup(func() { os.Args = saved })
 }
 
-// An unknown subcommand is a usage error, and its message names what was typed.
-func TestRunReportsUnknownCommandAsUsageError(t *testing.T) {
+// Run owes a usage error when nothing matched, and the message names what was
+// typed. A real unknown subcommand never reaches this: flaggy's Parse exits with
+// its own topic list first, so this pins the fallback (what a bare invocation and
+// a programmatic caller hit), not the CLI path.
+func TestRunReportsNoMatchingCommandAsUsageError(t *testing.T) {
 	withArgs(t, "got", "bogus")
 
 	err := (&Application{}).Run()
