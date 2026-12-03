@@ -11,7 +11,10 @@ S1. `got edit`'s preview appends its truncation marker only when the file was ac
 
 S2. Errors reach **stderr**, never stdout, so a redirect of the command's report never
     swallows a failure. `got` exits `1` for a failure and `2` for a usage error (an
-    unknown or missing subcommand); the fixed `99` disappears.
+    unknown or missing subcommand); the fixed `99` disappears. The two fallback
+    messages that path prints are **English**, like the rest of the artifacts: the
+    ready-made Spanish `Comando %q no encontrado` becomes `command %q not found`, and
+    the bare invocation says ``no command given; try `got --help` ``.
 
 S3. `cmd/got` decides that code through one small function a test can call, instead of
     calling `os.Exit` in the middle of `main`.
@@ -23,8 +26,10 @@ S4. `internal/fs` gets tests for the behavior it has today: how the home and the
     the real home. `Editor`'s process launch itself stays unobserved: it runs a real
     editor, and the choice it makes is what `EditorName` exposes.
 
-S5. `apply`, `restore`, `status`, `diff` and the report formats keep their current
-    behavior and messages; only S2 changes what a caller sees on failure.
+S5. `apply`, `restore`, `status` and `diff` keep their current behavior and messages;
+    only S2 changes what a caller sees on failure, and `PrettyPath` changes in exactly
+    one place: the home directory itself reads `~`, where it used to read `~/.` — a
+    path no user should have to see. Everything else `PrettyPath` prints is unchanged.
 
 ## Out of scope
 
