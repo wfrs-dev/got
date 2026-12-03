@@ -19,9 +19,9 @@ directory: "cuando se incluya la opción `remote` con una url de repositorio
 valida, clone el proyecto en el directorio got del usuario".
 
 S4. When a git repository already exists in the store, `got init` "avisa que ya
-existe y no hace nada": it reports that it already exists on stdout and changes
-nothing — no clone, no `git init`, no file written. The exit code is 0, because
-nothing failed; a no-op that scripts can chain.
+existe y no hace nada": it refuses, naming the store on stderr, and changes
+nothing — no clone, no `git init`, no file written. The exit code is 1, so a
+script can tell "nothing was created" from "the store was created".
 
 S5. After a successful clone, `.got/backups/` is added to the clone's
 `.git/info/exclude`, the same rule `apply` already writes, so snapshots never
@@ -85,10 +85,14 @@ L2 (2026-12-03, two decisions the request left open, answered by the user):
 - After a successful clone: add `.got/backups/` to the clone's
   `.git/info/exclude`, the same rule `apply` writes.
 
-L3 (2026-12-03, inference recorded for review): the "already exists" case exits
-0 and writes its notice to stdout, reading "no hace nada" as a successful no-op
-rather than a failure. Every other refusal in this document (S6, S7, S9) is a
-failure: stderr, exit 1.
+L3 (2026-12-03, superseded by L6): the first reading of "no hace nada" made the
+already-exists case a successful no-op: notice on stdout, exit 0. L6 records the
+user's correction.
+
+L6 (2026-12-03, the user's decision, verbatim: "`got init` sale con exit 1"): the
+already-exists case is a refusal — message on stderr, exit 1 — so a script can
+tell that nothing was created. The test now asserts the error names the store,
+that stdout stays empty, and that `HEAD` did not move.
 
 L4 (2026-12-03, evidence from the implementation): flaggy binds a flag's value
 only when the option is present, and an absent option leaves the zero value, so
@@ -104,3 +108,13 @@ the repository, a second `got init` reports it and exits 0, `got init --remote`
 clones a local repository and leaves `.got/backups/` in the clone's exclude file,
 and a non-empty directory is refused with exit 1 and its file intact. `got add`
 and `got status` still work against the store `init` created.
+
+L7 (2026-12-03, review disposition): lineage `review-d8ca728720eb92db` (tier
+high) reviewed this candidate, raised one CRITICAL finding (`R4-002`, corrected
+in `80ab513`) and then could not reach a verdict: the targeted-validator slot
+rejected its own current binding twice as `collectBinding is missing or stale`.
+The user chose to abandon the lineage (`reason: operator_disposition`, actor
+`walter`, committed to the quarantine store), so this slice carries no native
+receipt. `R3-002` stays recorded as a follow-up: `hasRepository` accepts only a
+`.git` directory, so a worktree store whose `.git` is a file, or an empty
+metadata directory, is misread.

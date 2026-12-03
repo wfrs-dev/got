@@ -13,9 +13,9 @@ import (
 // InitCommand creates the store: it clones a repository the user already has, or
 // starts a new one to add the configurations that are required to.
 //
-// It is the only command that decides between cloning and initializing, so it is
-// also the only one that reports "nothing to do" as a success: a store that
-// already holds a repository is left exactly as it is.
+// It is the only command that decides between cloning and initializing, and the
+// only one that refuses because the store is already there: the refusal is a
+// failure, so an existing repository is reported on stderr and exits 1.
 type InitCommand struct {
 	*flaggy.Subcommand
 	remote string
@@ -37,11 +37,10 @@ func (c InitCommand) Execute() error {
 
 	// An existing repository wins over both remaining paths: a requested clone
 	// would find its own files in the way, and a `git init` would rewrite nothing
-	// useful, so the honest answer is that the store is already there.
+	// useful, so the answer is that the store is already there. It is reported as a
+	// failure so a script can tell "nothing happened" from "it was created".
 	if hasRepository(appDir) {
-		fmt.Printf("a git repository already exists at %s; nothing to do\n", appDir)
-
-		return nil
+		return fmt.Errorf("a git repository already exists at `%s`", appDir)
 	}
 
 	if c.remote != "" {

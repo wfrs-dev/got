@@ -102,8 +102,9 @@ func TestInitInitializesAnExistingDirectoryWithoutARepository(t *testing.T) {
 	}
 }
 
-// S4: an existing repository is reported and left alone -- no clone, no git init,
-// and no error, because nothing failed.
+// S4: an existing repository is reported as a failure and left alone -- no clone,
+// no git init, nothing written to stdout, and the exit code tells a script that
+// nothing was created.
 func TestInitReportsAnExistingRepositoryAndChangesNothing(t *testing.T) {
 	requireGit(t)
 
@@ -111,14 +112,19 @@ func TestInitReportsAnExistingRepositoryAndChangesNothing(t *testing.T) {
 	committedStore(t, appDir, ".vimrc", "set number\n")
 	head := gitOutput(t, appDir, "rev-parse", "HEAD")
 
+	var err error
 	out := captureStdout(t, func() {
-		if err := (&InitCommand{}).Execute(); err != nil {
-			t.Errorf("InitCommand.Execute() returned error: %v", err)
-		}
+		err = (&InitCommand{}).Execute()
 	})
 
-	if want := "a git repository already exists at " + appDir + "; nothing to do\n"; out != want {
-		t.Errorf("init output = %q, want %q", out, want)
+	if err == nil {
+		t.Fatal("InitCommand.Execute() with an existing repository = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), appDir) {
+		t.Errorf("init error = %q, want it to name %q", err, appDir)
+	}
+	if out != "" {
+		t.Errorf("init wrote %q to stdout, want nothing: the report belongs on stderr", out)
 	}
 	if after := gitOutput(t, appDir, "rev-parse", "HEAD"); after != head {
 		t.Errorf("init moved HEAD from %s to %s", head, after)

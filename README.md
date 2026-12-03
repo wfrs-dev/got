@@ -45,7 +45,7 @@ accepted in either spelling.
 
 | Command | What it does |
 |---|---|
-| `got init [--remote <url>]` | Creates the store: clones `<url>` into it, or starts a new git repository when the option is absent. Reports a store that already holds a repository and changes nothing. |
+| `got init [--remote <url>]` | Creates the store: clones `<url>` into it, or starts a new git repository when the option is absent. Refuses a store that already holds a repository, with exit 1, and changes nothing. |
 | `got add <path>` | Creates an empty file in the store so a new dotfile can be written there. Refuses when it already exists, and never touches `$HOME`. |
 | `got copy <path>` | Copies a home file or directory into the store. Refuses to replace a store entry that already exists unless `--force` is given. |
 | `got edit` | Picks a stored file and opens it with `$EDITOR`. |
@@ -57,9 +57,10 @@ accepted in either spelling.
 
 `got init` creates the store where the repository lives. With `--remote <url>` it
 clones that repository; without it, it starts a new one to add the configurations
-you need. It never overwrites: a store that already holds a repository is reported
-and left alone, and a directory that holds files is not cloned into — plain
-`got init` adds the repository to that directory instead, keeping what is there.
+you need. It never overwrites: a store that already holds a repository is refused
+with exit 1 and left alone, and a directory that holds files is not cloned into —
+plain `got init` adds the repository to that directory instead, keeping what is
+there.
 
 `status` answers "what would `apply` do here" and includes the entries that already
 match, so a store you just applied reads back as unchanged. `diff` answers the
