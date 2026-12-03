@@ -1,11 +1,9 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // StatusCommand reports what apply would do, without doing it.
@@ -53,9 +51,9 @@ func (c StatusCommand) Execute() error {
 // share. Building it renders every template in memory, so a store that cannot be
 // applied cannot be reported either.
 func buildReport() (Plan, error) {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return nil, errors.New("app directory not found")
+	appDir, err := storeDir()
+	if err != nil {
+		return nil, err
 	}
 
 	return BuildStorePlan(appDir)

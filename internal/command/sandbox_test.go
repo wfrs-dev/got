@@ -10,8 +10,22 @@ import (
 )
 
 // sandbox points the home directory and the application directory at temporary
-// paths so a test never reads or writes the real ones. It returns both.
+// paths so a test never reads or writes the real ones. It returns both, with the
+// store already created the way a command creates it.
 func sandbox(t *testing.T) (home, appDir string) {
+	t.Helper()
+
+	home, appDir = sandboxWithoutStore(t)
+	if err := fs.EnsureStore(); err != nil {
+		t.Fatalf("creating the sandbox store: %v", err)
+	}
+
+	return home, appDir
+}
+
+// sandboxWithoutStore resolves the same sandbox and leaves the store missing, so a
+// test can observe the command that creates it.
+func sandboxWithoutStore(t *testing.T) (home, appDir string) {
 	t.Helper()
 
 	if runtime.GOOS == "windows" {
@@ -27,9 +41,9 @@ func sandbox(t *testing.T) (home, appDir string) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 
-	appDir = fs.UserAppDir()
-	if appDir == "" {
-		t.Fatal("sandbox app directory could not be resolved")
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		t.Fatalf("sandbox app directory could not be resolved: %v", err)
 	}
 
 	return home, appDir

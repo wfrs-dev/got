@@ -52,7 +52,12 @@ func (c DiffCommand) Execute() error {
 
 	if c.git {
 		fmt.Println("\n--- git diff in the repository ---")
-		return gitDiff(fs.UserAppDir(), os.Stdout)
+		appDir, err := fs.UserAppDir()
+		if err != nil {
+			return err
+		}
+
+		return gitDiff(appDir, os.Stdout)
 	}
 
 	fmt.Println("run `got diff --git` to see the repository's own uncommitted changes with `git diff`")

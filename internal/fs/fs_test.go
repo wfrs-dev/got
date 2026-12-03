@@ -1,9 +1,11 @@
 package fs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,13 +57,45 @@ func TestUserHomeDirResolvesTheHomeEnvironment(t *testing.T) {
 
 	env := isolate(t)
 
-	if got := UserHomeDir(); got != env.home {
+	got, err := UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir() returned error: %v", err)
+	}
+	if got != env.home {
 		t.Errorf("UserHomeDir() = %q, want the sandbox home %q", got, env.home)
 	}
 }
 
-// UserAppDir lives in the platform's own data root, as a `got` directory below it.
-func TestUserAppDirResolvesThePlatformBaseAndCreatesIt(t *testing.T) {
+// S2: an unresolvable home names the variable the platform reads, and the OS
+// error that came with it.
+func TestUserHomeDirNamesTheMissingVariable(t *testing.T) {
+	isolate(t)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+
+	got, err := UserHomeDir()
+	if err == nil {
+		t.Fatalf("UserHomeDir() = %q, want an error when the home is not set", got)
+	}
+	if got != "" {
+		t.Errorf("UserHomeDir() = %q alongside an error, want an empty path", got)
+	}
+
+	want := "HOME"
+	if runtime.GOOS == "windows" {
+		want = "USERPROFILE"
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("UserHomeDir() error = %q, want it to name `%s`", err, want)
+	}
+	if !strings.Contains(err.Error(), "not defined") {
+		t.Errorf("UserHomeDir() error = %q, want it to carry the OS error", err)
+	}
+}
+
+// UserAppDir lives in the platform's own data root, as a `got` directory below
+// it, and resolving it creates nothing (S1).
+func TestUserAppDirResolvesThePlatformBaseWithoutCreatingIt(t *testing.T) {
 	env := isolate(t)
 
 	var want string
@@ -74,17 +108,15 @@ func TestUserAppDirResolvesThePlatformBaseAndCreatesIt(t *testing.T) {
 		want = filepath.Join(env.data, "got")
 	}
 
-	got := UserAppDir()
+	got, err := UserAppDir()
+	if err != nil {
+		t.Fatalf("UserAppDir() returned error: %v", err)
+	}
 	if got != want {
 		t.Fatalf("UserAppDir() = %q, want %q on %s", got, want, runtime.GOOS)
 	}
-
-	info, err := os.Stat(got)
-	if err != nil {
-		t.Fatalf("UserAppDir() did not create %q: %v", got, err)
-	}
-	if !info.IsDir() {
-		t.Errorf("UserAppDir() = %q, want a directory", got)
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Errorf("UserAppDir() created `%s`; resolving a path must not write to disk", got)
 	}
 }
 
@@ -98,27 +130,84 @@ func TestUserAppDirFallsBackToTheHomeDataShare(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", "")
 
 	want := filepath.Join(env.home, ".local", "share", "got")
-	if got := UserAppDir(); got != want {
+	got, err := UserAppDir()
+	if err != nil {
+		t.Fatalf("UserAppDir() without XDG_DATA_HOME returned error: %v", err)
+	}
+	if got != want {
 		t.Errorf("UserAppDir() without XDG_DATA_HOME = %q, want %q", got, want)
 	}
 }
 
-// The one platform whose base can be empty answers empty instead of inventing a path.
-func TestUserAppDirReturnsEmptyWhenTheBaseIsMissing(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("only windows derives its base from a single variable with no fallback")
+// S2: a base the platform cannot name is reported with the variable it looked at.
+func TestUserAppDirNamesTheMissingVariable(t *testing.T) {
+	isolate(t)
+
+	var want string
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("LOCALAPPDATA", "")
+		want = "LOCALAPPDATA"
+	case "darwin":
+		t.Setenv("HOME", "")
+		want = "HOME"
+	default:
+		t.Setenv("XDG_DATA_HOME", "")
+		t.Setenv("HOME", "")
+		want = "XDG_DATA_HOME"
 	}
 
-	isolate(t)
-	t.Setenv("LOCALAPPDATA", "")
-
-	if got := UserAppDir(); got != "" {
-		t.Errorf("UserAppDir() without LOCALAPPDATA = %q, want empty", got)
+	got, err := UserAppDir()
+	if err == nil {
+		t.Fatalf("UserAppDir() = %q, want an error when the base is not set", got)
+	}
+	if got != "" {
+		t.Errorf("UserAppDir() = %q alongside an error, want an empty path", got)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("UserAppDir() error = %q, want it to name `%s`", err, want)
+	}
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && !strings.Contains(err.Error(), "HOME") {
+		t.Errorf("UserAppDir() error = %q, want it to name the `HOME` fallback it looked at too", err)
 	}
 }
 
-// A store directory that cannot be created answers empty rather than a dead path.
-func TestUserAppDirReturnsEmptyWhenTheDirectoryCannotBeCreated(t *testing.T) {
+// S3: the store is created by an explicit step, with today's mode, and asking
+// twice is not a failure.
+func TestEnsureStoreCreatesTheStoreDirectory(t *testing.T) {
+	isolate(t)
+
+	dir, err := UserAppDir()
+	if err != nil {
+		t.Fatalf("UserAppDir() returned error: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("`%s` exists before EnsureStore; the getter must not create it", dir)
+	}
+
+	if err := EnsureStore(); err != nil {
+		t.Fatalf("EnsureStore() returned error: %v", err)
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("EnsureStore() did not create `%s`: %v", dir, err)
+	}
+	if !info.IsDir() {
+		t.Errorf("EnsureStore() created %q, want a directory", dir)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o755 {
+		t.Errorf("store mode = %v, want 0755", info.Mode().Perm())
+	}
+
+	if err := EnsureStore(); err != nil {
+		t.Errorf("EnsureStore() on an existing store returned error: %v", err)
+	}
+}
+
+// S3: a store that cannot be created is reported with the directory and the OS
+// error, while the getter alone still answers with the path it cannot create.
+func TestEnsureStoreReportsTheDirectoryItCannotCreate(t *testing.T) {
 	env := isolate(t)
 
 	blocker := filepath.Join(env.root, "blocker")
@@ -135,8 +224,20 @@ func TestUserAppDirReturnsEmptyWhenTheDirectoryCannotBeCreated(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", blocker)
 	}
 
-	if got := UserAppDir(); got != "" {
-		t.Errorf("UserAppDir() under a file = %q, want empty", got)
+	dir, err := UserAppDir()
+	if err != nil {
+		t.Fatalf("UserAppDir() = %v, want the path it cannot create", err)
+	}
+
+	err = EnsureStore()
+	if err == nil {
+		t.Fatalf("EnsureStore() under a file = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), dir) {
+		t.Errorf("EnsureStore() error = %q, want it to name `%s`", err, dir)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("EnsureStore() error = %q, want it to wrap the OS error", err)
 	}
 }
 
@@ -361,6 +462,19 @@ func TestPrettyPathShortensOnlyPathsInsideHome(t *testing.T) {
 
 	if got := PrettyPath(env.home); got != "~" {
 		t.Errorf("PrettyPath(home) = %q, want %q", got, "~")
+	}
+}
+
+// An unresolvable home is not a failure to shorten a path: the caller only
+// wanted a shorter line, so the path comes back as it went in.
+func TestPrettyPathLeavesThePathWhenTheHomeCannotBeResolved(t *testing.T) {
+	isolate(t)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+
+	path := filepath.Join(t.TempDir(), "elsewhere", "file")
+	if got := PrettyPath(path); got != path {
+		t.Errorf("PrettyPath(%q) with no home = %q, want it unchanged", path, got)
 	}
 }
 

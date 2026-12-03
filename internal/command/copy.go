@@ -24,7 +24,7 @@ func (c *CopyCommand) Setup() *flaggy.Subcommand {
 		"path",
 		1,
 		true,
-		fmt.Sprintf("path to file/directory to add, relative to `%s`", fs.UserHomeDir()),
+		fmt.Sprintf("path to file/directory to add, relative to `%s`", homeForHelp()),
 	)
 
 	c.Bool(&c.force, "f", "force", "Force file copying to dotfiles repository, this may overwrite existing files")
@@ -37,6 +37,12 @@ func (c CopyCommand) IsUsed() bool {
 }
 
 func (c CopyCommand) Execute() error {
+	// The destination is inside the store, so it is created before the path is
+	// resolved inside it.
+	if _, err := storeDir(); err != nil {
+		return err
+	}
+
 	// copy moves data the other way: the home directory holds the live file and
 	// the repository receives the mirror.
 	repoPath, homePath, err := paths.ResolveInput(c.path)
