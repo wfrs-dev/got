@@ -133,7 +133,7 @@ func cloneStore(appDir, url string) error {
 	// The streams are inherited so git's own progress and its credential prompt
 	// reach the terminal, and the environment drops every GIT_* variable that would
 	// point the clone somewhere other than the store.
-	cmd := exec.Command("git", "clone", url, appDir)
+	cmd := exec.Command("git", cloneArguments(url, appDir)...)
 	cmd.Env = storeEnvironment()
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -165,6 +165,14 @@ func cloneStore(appDir, url string) error {
 	fmt.Printf("cloned %s into %s\n", url, appDir)
 
 	return nil
+}
+
+// cloneArguments is the git command that clones url into dir. The `--` keeps a
+// URL that begins with `-` a URL: without it git reads such a value as an option,
+// and an injected `--upload-pack` or `--separate-git-dir` would move git's work
+// outside the store.
+func cloneArguments(url, dir string) []string {
+	return []string{"clone", "--", url, dir}
 }
 
 func initializeRepository(dir string) error {

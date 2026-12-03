@@ -296,3 +296,20 @@ func TestInitParsesTheRemoteOptionInBothSpellings(t *testing.T) {
 		}
 	}
 }
+
+// R1-002 from the native review: a URL that begins with `-` must stay a URL.
+// Without the `--` separator git reads it as an option, so an `--upload-pack` or
+// `--separate-git-dir` in the value would move git's work outside the store.
+func TestInitCloneArgumentsSeparateTheURLFromOptions(t *testing.T) {
+	got := cloneArguments("--upload-pack=/tmp/evil", "/store")
+	want := []string{"clone", "--", "--upload-pack=/tmp/evil", "/store"}
+
+	if len(got) != len(want) {
+		t.Fatalf("cloneArguments = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("cloneArguments = %v, want %v", got, want)
+		}
+	}
+}
