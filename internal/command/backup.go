@@ -66,6 +66,42 @@ func (p Plan) snapshot() (string, error) {
 	return dir, nil
 }
 
+// snapshotStampLayout is how a snapshot directory's name starts: the moment it
+// was taken, down to the second. newSnapshotRoot writes it and isSnapshotName
+// reads it back, so the two cannot drift apart.
+const snapshotStampLayout = "20060102-150405"
+
+// isSnapshotName reports whether name is exactly the kind of directory name
+// newSnapshotRoot writes: the stamp, a hyphen, and the digits MkdirTemp appends.
+//
+// Nothing else in the backup directory is a snapshot. The rule lives here alone,
+// so a directory that is not a snapshot is never presented as one by
+// `got restore`, and never a candidate for the removal `got prune` performs.
+func isSnapshotName(name string) bool {
+	// The layout is made of digits and separators only, so formatting any moment
+	// with it yields exactly this many bytes.
+	stamp := len(snapshotStampLayout)
+
+	// The suffix is the random part MkdirTemp appends, which is never empty.
+	if len(name) < stamp+1+1 || name[stamp] != '-' {
+		return false
+	}
+
+	// The stamp is parsed rather than pattern matched, so a name carrying a month
+	// or a day that does not exist is not mistaken for one got wrote.
+	if _, err := time.Parse(snapshotStampLayout, name[:stamp]); err != nil {
+		return false
+	}
+
+	for _, digit := range name[stamp+1:] {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
 // newSnapshotRoot creates an empty snapshot directory under backupRoot and
 // returns it.
 func newSnapshotRoot() (string, error) {
@@ -87,7 +123,7 @@ func newSnapshotRoot() (string, error) {
 
 	// The timestamp is for a human reading the directory, so a collision (two
 	// runs in the same second) is settled by the suffix MkdirTemp adds.
-	dir, err := os.MkdirTemp(root, time.Now().Format("20060102-150405")+"-")
+	dir, err := os.MkdirTemp(root, time.Now().Format(snapshotStampLayout)+"-")
 	if err != nil {
 		return "", fmt.Errorf("can't start a backup in `%s`: %w", root, err)
 	}

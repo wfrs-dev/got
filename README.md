@@ -18,6 +18,8 @@ got apply --dry-run             # the plan in detail, without writing
 got apply                       # write the store into $HOME
 got edit                        # pick a stored file and open $EDITOR
 got restore                     # list the snapshots apply has taken
+got prune --dry-run             # the snapshots pruning would remove, without removing
+got prune                       # drop all but the newest 10 snapshots
 ```
 
 ## Where things live
@@ -49,6 +51,7 @@ accepted in either spelling.
 | `got status` | Reports what `apply` would do for every entry, unchanged ones included. Writes nothing. |
 | `got diff [--git]` | Reports the files `apply` would change, and can run `git diff` in the store. Writes nothing. |
 | `got restore [<snapshot>] [<path>]` | Lists the snapshots, restores one whole, or restores a single file. |
+| `got prune [--keep N] [--dry-run]` | Removes all but the newest `N` backup snapshots, `10` by default; the newest one is always kept. |
 
 `status` answers "what would `apply` do here" and includes the entries that already
 match, so a store you just applied reads back as unchanged. `diff` answers the
@@ -152,19 +155,32 @@ record of what the mode used to be. Restoring by hand works as well as the
 command does — the snapshot keeps the home directory's layout, so copying a file
 back is all it takes.
 
+Snapshots accumulate, so `prune` drops the old ones:
+
+```bash
+got prune --dry-run                # what it would remove, and nothing else
+got prune                          # keep the newest 10
+got prune --keep 3                 # keep the newest 3
+```
+
+Pruning is yours to ask for: nothing prunes on its own, and `apply` and `restore`
+keep taking snapshots exactly as before. The newest snapshot is always kept,
+whatever `--keep` says, because it is the one a restore reaches for. Only a
+directory named the way `got` names a snapshot is considered; anything else in
+`.got/backups/` is reported as ignored and left untouched, and a snapshot is
+never reached through a symbolic link. Every snapshot the run removes is named
+on its own line with the number of files it held, then one line counts what was
+removed and what was kept.
+
 ## Verify it worked
 
 - [ ] `got apply --dry-run` lists what would change and writes nothing.
 - [ ] A second `got apply` prints nothing at all, because the files already match.
 - [ ] `got restore` lists the snapshot the first apply took.
+- [ ] `got prune --dry-run` names the snapshots it would drop and removes none.
 - [ ] `git -C <store> status` shows no `.got/backups/` entries; an untracked
       `.got/template-data.yaml` is the data file you keep, so it is expected to
       show until you commit it.
-
-## Not there yet
-
-- Pruning old snapshots: they accumulate, and deleting the directories you do not
-  want is the current answer.
 
 ## Development
 

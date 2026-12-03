@@ -20,6 +20,7 @@ func main() {
 	app.AddCommand(&command.CopyCommand{})
 	app.AddCommand(&command.ApplyCommand{})
 	app.AddCommand(&command.RestoreCommand{})
+	app.AddCommand(&command.PruneCommand{})
 	app.AddCommand(&command.StatusCommand{})
 	app.AddCommand(&command.DiffCommand{})
 	app.Setup()

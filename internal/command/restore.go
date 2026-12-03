@@ -285,6 +285,9 @@ func listSnapshots(w io.Writer) error {
 
 	count := 0
 	for _, entry := range entries {
+		// Every directory is listed, as it always was: what got wrote is a snapshot,
+		// and whatever else is here is the user's to see. Pruning applies its own
+		// rule before it deletes anything.
 		if !entry.IsDir() {
 			continue
 		}
