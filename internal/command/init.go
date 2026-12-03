@@ -113,13 +113,27 @@ func cloneStore(appDir, url string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
+		// The directory was empty when the clone started, so everything in it came
+		// from this failed clone. Removing it makes the run repeatable: a partial
+		// repository left behind would be reported as an existing store by the next
+		// `init`, which is the one state the command could not repair.
+		if rollbackErr := os.RemoveAll(appDir); rollbackErr != nil {
+			return fmt.Errorf(
+				"can't clone `%s` into `%s`: %w; the failed clone left a partial directory and it could not be removed: %v",
+				url, appDir, err, rollbackErr,
+			)
+		}
+
 		return fmt.Errorf("can't clone `%s` into `%s`: %w", url, appDir, err)
 	}
 
 	// A store that tracks its own dotfiles must not show the snapshots as
-	// untracked, which is the rule `apply` already writes into the same file.
+	// untracked, which is the rule `apply` already writes into the same file. The
+	// clone has already landed, so a failure here is a warning -- the same choice
+	// `apply` makes when it cannot write the rule -- and never a reason to report a
+	// store that exists as if it had not been created.
 	if err := excludeStateDir(appDir); err != nil {
-		return err
+		fmt.Printf("warning: can't exclude the snapshots directory in %s: %v\n", appDir, err)
 	}
 
 	fmt.Printf("cloned %s into %s\n", url, appDir)

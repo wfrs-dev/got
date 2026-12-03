@@ -209,6 +209,20 @@ func TestInitReportsAFailedCloneNamingTheURL(t *testing.T) {
 	if gitRepoExists(t, appDir) {
 		t.Errorf("the failed clone left a git repository in %s", appDir)
 	}
+	if _, statErr := os.Stat(appDir); !os.IsNotExist(statErr) {
+		t.Errorf("the failed clone left %s behind: %v", appDir, statErr)
+	}
+
+	// The rollback is what makes the command repeatable: the next run starts fresh
+	// instead of reporting the partial clone as a store that already exists.
+	out := captureStdout(t, func() {
+		if rerunErr := (&InitCommand{}).Execute(); rerunErr != nil {
+			t.Errorf("init after a failed clone returned error: %v", rerunErr)
+		}
+	})
+	if want := "initialized a new store at " + appDir + "\n"; out != want {
+		t.Errorf("the run after a failed clone printed %q, want %q", out, want)
+	}
 }
 
 // S9: a directory that exists, holds files and is not a repository is refused
