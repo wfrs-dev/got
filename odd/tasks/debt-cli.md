@@ -47,7 +47,7 @@ S5. `apply`, `restore`, `status` and `diff` keep their current behavior and mess
 | T2 | S2, S3 | worker: `cmd/got/main.go`, `internal/command/commander.go` | `71c3389` |
 | T3 | S4 | worker: `internal/fs/fs_test.go` | `9c3a126` |
 | T4 | S1 (same file) | parent: `internal/command/edit.go`, cancelled selection | `8cdd66b` |
-| T5 | S4, review advisories | parent: `internal/fs`, `commander_test.go`, platform guards | — |
+| T5 | S4, review advisories | parent: `internal/fs`, `commander_test.go`, platform guards | `b93ee8f` |
 
 Slice boundary: four commits, 791 authored lines and most of them tests. T4 is the second
 half of the `edit` defect class — cancelling the finder, or an empty store, started the
