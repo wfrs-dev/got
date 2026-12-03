@@ -42,8 +42,24 @@ S7. The README documents the command next to `restore`, and "Not there yet" lose
 
 | ID | Spec | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S6 | worker: `internal/command` (new `prune.go`), `cmd/got/main.go` registration | — |
-| T2 | S7 | worker: `README.md` | — |
+| T1 | S1-S6 | worker: `internal/command` (new `prune.go`), `cmd/got/main.go` registration | `a96b21c` |
+| T2 | S7 | worker: `README.md` | `a96b21c` |
+
+Slice boundary: one commit, 749 authored lines, most of them the command's tests.
+
+Decisions taken while implementing, recorded because they are visible:
+
+- Only the snapshots a run removes are named individually; the summary carries both counts.
+  Printing a `kept` line per snapshot would make "one line when there is nothing to prune"
+  false in the common case. Foreign entries always get their `ignored` line, because S4
+  requires reporting them.
+- `--keep 0` and negative values keep exactly the newest instead of being rejected: S1 says
+  the newest is kept whatever N says, and N ≤ 0 asks for the same thing.
+- `restore <name>` name validation was left alone; only the listing gained the shared rule.
+  Refusing a foreign directory name there is a separate behaviour change.
+- Snapshots created in the same second cannot be ordered beyond the random suffix the name
+  carries, so the newest stamp wins and removals go in name order — the strongest ordering
+  the existing format allows without changing it.
 
 ## Log
 
