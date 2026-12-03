@@ -1,0 +1,56 @@
+# Pruning snapshots
+
+Snapshots accumulate for ever: `apply` and `restore` take one before every overwrite, and
+the only way to reclaim the space is to delete directories by hand. That is the last entry
+in the README's "Not there yet".
+
+## Specs
+
+S1. `got prune` removes all but the newest `--keep N` snapshots, `N` defaulting to `10`.
+    The newest snapshot is **always** kept, whatever `N` says, because it is the one a
+    restore reaches for.
+
+S2. `--dry-run` prints what the command would remove and removes nothing.
+
+S3. Pruning is a command and only a command: no other command prunes, and nothing prunes
+    on a schedule or on its own. `apply` and `restore` keep taking snapshots exactly as
+    they do today.
+
+S4. Only a directory that looks like a snapshot is ever considered: the name is the stamp
+    `got` writes (`YYYYMMDD-HHMMSS-<digits>`), and anything else in the backups root —
+    files, symlinks, foreign directory names — is left untouched and reported as ignored.
+    A snapshot is never followed through a symbolic link.
+
+S5. Output: one line per snapshot naming the snapshot and what happens to it
+    (`removed <name> (<n> file(s))`, or `would remove …` under `--dry-run`), then a summary
+    line with how many were removed and how many kept. When there is nothing to prune, one
+    line says so and the command succeeds.
+
+S6. Exit codes follow the contract the CLI already has: `0` on success, `1` on failure with
+    one line on stderr, and a bad flag stays flaggy's `2`.
+
+S7. The README documents the command next to `restore`, and "Not there yet" loses its
+    pruning bullet.
+
+## Out of scope
+
+- Automatic retention, or any pruning inside `apply`/`restore`.
+- Pruning by age: the policy chosen is count-based.
+- Touching a snapshot's contents: the command removes directories, it does not edit them.
+
+## Tasks
+
+| ID | Spec | Route | Commit |
+|---|---|---|---|
+| T1 | S1-S6 | worker: `internal/command` (new `prune.go`), `cmd/got/main.go` registration | — |
+| T2 | S7 | worker: `README.md` | — |
+
+## Log
+
+L1 (2026-12-03, user): chose the retention policy for `got`: an explicit `got prune --keep N`
+with `--dry-run`, default 10, never automatic, never deleting the most recent snapshot.
+
+L2 (2026-12-03, evidence): `restore.go`'s `listSnapshots` reads the backups root and treats
+every directory as a snapshot; `backup.go`'s `newSnapshotRoot` creates the names. This slice
+has to keep the first working and tighten the second's assumption, since a directory that is
+not a snapshot must never be deleted.
