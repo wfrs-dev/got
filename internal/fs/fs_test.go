@@ -178,8 +178,8 @@ func TestExistsReportsAStatFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("windows does not deny access through directory permissions")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the permission bits this test relies on")
+	if permissionBitsAreIgnored(t) {
+		t.Skip("permission bits are ignored here, so the lock has no effect")
 	}
 
 	dir := t.TempDir()
@@ -399,4 +399,25 @@ func TestEditorNamePrefersEditorThenVisualThenTheDefault(t *testing.T) {
 			t.Errorf("EditorName() = %q, want %q", got, want)
 		}
 	})
+}
+
+// permissionBitsAreIgnored reports whether this process can reach a file whose
+// permission bits are cleared, which is what root does and what Windows does with
+// them. Asking the filesystem keeps the test build portable: os.Geteuid does not
+// exist on Windows.
+func permissionBitsAreIgnored(t *testing.T) bool {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(path, []byte("probe\n"), 0o600); err != nil {
+		t.Fatalf("seeding the permission probe: %v", err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		return true
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	_, err := os.ReadFile(path)
+
+	return err == nil
 }

@@ -48,3 +48,25 @@ func writeHomeFile(t *testing.T, root, rel, content string) {
 		t.Fatalf("writing file %q: %v", rel, err)
 	}
 }
+
+// permissionBitsAreIgnored reports whether this process can reach a file whose
+// permission bits are cleared, which is what root does and what Windows does with
+// them. It asks the filesystem instead of the effective uid: os.Geteuid does not
+// exist on Windows, and referring to it kept the whole test binary from compiling
+// there.
+func permissionBitsAreIgnored(t *testing.T) bool {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(path, []byte("probe\n"), 0o600); err != nil {
+		t.Fatalf("seeding the permission probe: %v", err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		return true
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	_, err := os.ReadFile(path)
+
+	return err == nil
+}

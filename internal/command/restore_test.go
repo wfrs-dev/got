@@ -261,8 +261,8 @@ func TestRestoreRefusesAFileTheSnapshotDoesNotHold(t *testing.T) {
 // The snapshot a restore takes before writing is the safety net for the restore
 // itself, so a snapshot that cannot be started stops it before the first write.
 func TestRestoreWritesNothingWhenItsSnapshotFails(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions, so the snapshot cannot be made to fail")
+	if permissionBitsAreIgnored(t) {
+		t.Skip("permission bits are ignored here, so the snapshot cannot be made to fail")
 	}
 
 	home, appDir := sandbox(t)
