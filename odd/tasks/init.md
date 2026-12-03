@@ -58,12 +58,16 @@ sentence now names `got init --remote <url>` as the way to get the store.
 
 | ID | Spec | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3, S4, S6, S7, S8, S9 | parent: `internal/command/init.go`, `internal/command/init_test.go`, `cmd/got/main.go` | — |
-| T2 | S10 | parent: `README.md` | — |
+| T1 | S1, S2, S3, S4, S6, S7, S8, S9 | parent: `internal/command/init.go`, `internal/command/init_test.go`, `cmd/got/main.go` | `fe55885` |
+| T2 | S10 | parent: `README.md` | `fe55885` |
 
 Slice boundary: one new command, its tests and the docs that describe it — one
 work unit, because the command is the behavior and the docs are the same
-behavior seen by a reader.
+behavior seen by a reader. The unit is 511 authored lines, past the advisory 400
+line review budget: the tests (261) are more than half of it, and splitting them
+from the command would break the rule that a behavior lands with its tests. The
+delivery shape is decided when the branch is published; the single commit keeps
+the command and its evidence together.
 
 ## Log
 
@@ -85,3 +89,18 @@ L3 (2026-12-03, inference recorded for review): the "already exists" case exits
 0 and writes its notice to stdout, reading "no hace nada" as a successful no-op
 rather than a failure. Every other refusal in this document (S6, S7, S9) is a
 failure: stderr, exit 1.
+
+L4 (2026-12-03, evidence from the implementation): flaggy binds a flag's value
+only when the option is present, and an absent option leaves the zero value, so
+`--remote ""` and no `--remote` at all are the same string. S6 records that as
+the behavior instead of inventing a presence check. Verified from the module
+source: `Subcommand.String` only stores the flag, and `add` keeps the empty short
+name, which the completion code already guards with `len(ShortName) > 0`.
+
+L5 (2026-12-03, verification): `gofmt -l`, `build`, `vet` and `test ./... -count=1`
+clean; the nine init tests green at `-count=20`. End to end with the built binary
+in a throwaway `HOME`: `--help` lists `init`, `got init` creates the store and
+the repository, a second `got init` reports it and exits 0, `got init --remote`
+clones a local repository and leaves `.got/backups/` in the clone's exclude file,
+and a non-empty directory is refused with exit 1 and its file intact. `got add`
+and `got status` still work against the store `init` created.
