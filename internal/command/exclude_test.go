@@ -240,3 +240,42 @@ func TestApplyLeavesTheTemplateDataFileCommittable(t *testing.T) {
 
 	gitIn(t, appDir, "add", dataFile)
 }
+
+// The narrow rule has two spellings git accepts for a directory, and so does the
+// wide one a store upgrading from an older version still holds. Both functions
+// that read an exclude file share one predicate, so every spelling is recognised
+// by both: hasExcludeRule sees it, and replaceExcludeRule collapses it into the
+// one rule got writes.
+func TestExcludeRulesShareEverySpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{name: stateDirName, line: stateDirName},
+		{name: stateDirName, line: stateDirName + "/"},
+		{name: snapshotRule, line: snapshotRule},
+		{name: snapshotRule, line: excludeRule},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			content := "# mine\n  " + tc.line + "  \n*.swp\n"
+
+			if !hasExcludeRule(content, tc.name) {
+				t.Errorf("hasExcludeRule(%q, %q) = false, want true", content, tc.name)
+			}
+
+			path := filepath.Join(t.TempDir(), "exclude")
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatalf("seeding the exclude file: %v", err)
+			}
+			if err := replaceExcludeRule(path, content); err != nil {
+				t.Fatalf("replaceExcludeRule() returned error: %v", err)
+			}
+
+			got := readExclude(t, path)
+			want := "# mine\n" + excludeRule + "\n*.swp\n"
+			if got != want {
+				t.Errorf("exclude file = %q, want exactly %q", got, want)
+			}
+		})
+	}
+}

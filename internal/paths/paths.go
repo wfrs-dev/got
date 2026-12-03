@@ -237,13 +237,26 @@ func withinRealRoot(root, path string) error {
 
 	rel, err := filepath.Rel(rootReal, existingReal)
 	if err != nil {
-		return fmt.Errorf("%w: `%s`", ErrSymlinkEscape, path)
+		return fmt.Errorf("%w: `%s`", ErrSymlinkEscape, treeName(root, path))
 	}
 	if rel != "." && !filepath.IsLocal(rel) {
-		return fmt.Errorf("%w: `%s` resolves to `%s`", ErrSymlinkEscape, path, existingReal)
+		return fmt.Errorf("%w: `%s` resolves to `%s`", ErrSymlinkEscape, treeName(root, path), existingReal)
 	}
 
 	return nil
+}
+
+// treeName is what a message calls path: its name relative to tree, when it has
+// one. The absolute path is what the caller resolved, not what the user typed, so
+// naming it instead of the name inside the tree hides the file the user can act
+// on.
+func treeName(tree, path string) string {
+	rel, err := filepath.Rel(tree, path)
+	if err != nil || rel == "." {
+		return path
+	}
+
+	return rel
 }
 
 // ResolveInput accepts what a user types on the command line: it cleans the

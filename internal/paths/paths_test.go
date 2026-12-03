@@ -419,3 +419,28 @@ func TestResolutionReportsAnUnresolvableEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// S5: a symlink escape names the path inside the tree the user can act on, not
+// only the absolute paths involved.
+func TestResolveNamesTheRelativePathInASymlinkEscape(t *testing.T) {
+	_, appDir := sandbox(t)
+	outside := t.TempDir()
+
+	if err := os.Symlink(outside, filepath.Join(appDir, ".config")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	rel := filepath.Join(".config", "newfile")
+	_, _, err := Resolve(rel)
+	if !errors.Is(err, ErrSymlinkEscape) {
+		t.Fatalf("Resolve(%q) = %v, want ErrSymlinkEscape", rel, err)
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "`"+rel+"`") {
+		t.Errorf("error = %q, want it to name `%s`", message, rel)
+	}
+	if strings.Contains(message, appDir) {
+		t.Errorf("error = %q, want it to omit the absolute repository path", message)
+	}
+}
