@@ -272,10 +272,10 @@ func listSnapshots(w io.Writer) error {
 
 	count := 0
 	for _, entry := range entries {
-		// Only a directory got named is a snapshot. A foreign directory, a file or
-		// a symbolic link in the backup directory is somebody else's, so it is not
-		// offered as one -- and is therefore never a candidate for a prune either.
-		if !entry.IsDir() || !isSnapshotName(entry.Name()) {
+		// Every directory is listed, as it always was: what got wrote is a snapshot,
+		// and whatever else is here is the user's to see. Pruning applies its own
+		// rule before it deletes anything.
+		if !entry.IsDir() {
 			continue
 		}
 

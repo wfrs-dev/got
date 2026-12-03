@@ -2,11 +2,13 @@ package command
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // snapshotName is a name in the format newSnapshotRoot writes, spelled out here
@@ -21,6 +23,11 @@ func snapshotName(second int) string {
 // restore use, holding one file. A test that needs to know which snapshot is the
 // newest has to name it itself: a real name carries the second it was taken and a
 // random suffix, so two snapshots taken in the same second cannot be ordered.
+// seedAge orders the snapshots a test seeds: each one is dated a second after the
+// previous one, because a run of them shares its stamp down to the second and the
+// modification time is what tells them apart.
+var seedAge = time.Date(2026, 12, 1, 10, 58, 0, 0, time.UTC)
+
 func seedSnapshot(t *testing.T) string {
 	t.Helper()
 
@@ -30,6 +37,11 @@ func seedSnapshot(t *testing.T) string {
 	}
 
 	writeHomeFile(t, dir, ".bashrc", "export EDITOR=vi\n")
+
+	if err := os.Chtimes(dir, seedAge, seedAge); err != nil {
+		t.Fatalf("dating the snapshot: %v", err)
+	}
+	seedAge = seedAge.Add(time.Second)
 
 	return filepath.Base(dir)
 }
@@ -69,11 +81,11 @@ func assertListing(t *testing.T, appDir string, want ...string) {
 func TestPruneKeepsTheNewestTenByDefault(t *testing.T) {
 	_, appDir := sandbox(t)
 
+	// Seeded oldest first, so the slice is already in age order.
 	names := make([]string, 0, 12)
 	for range 12 {
 		names = append(names, seedSnapshot(t))
 	}
-	sort.Strings(names)
 	gone, kept := names[:2], names[2:]
 
 	out := captureStdout(t, func() {
@@ -140,7 +152,6 @@ func TestPruneDryRunRemovesNothing(t *testing.T) {
 	for range 12 {
 		names = append(names, seedSnapshot(t))
 	}
-	sort.Strings(names)
 	gone := names[:2]
 
 	out := captureStdout(t, func() {
@@ -445,7 +456,11 @@ func TestApplyDoesNotPruneSnapshots(t *testing.T) {
 // restore's listing and prune read the same rule: a directory that is not a
 // snapshot is never presented as one, or it would be offered for a restore it
 // cannot serve.
-func TestRestoreListingShowsOnlySnapshots(t *testing.T) {
+// The listing behaved this way before pruning existed and still does: every
+// directory in the backup root is shown, whatever its name. Pruning applies its own
+// rule before deleting anything, so a foreign directory is visible to the user and
+// neither listed nor removed as a snapshot.
+func TestRestoreListsEveryDirectoryAsBefore(t *testing.T) {
 	_, _ = sandbox(t)
 	root := backupRoot()
 
@@ -468,9 +483,43 @@ func TestRestoreListingShowsOnlySnapshots(t *testing.T) {
 	want := strings.Join([]string{
 		first + "  1 file(s)",
 		second + "  2 file(s)",
+		"dotfiles-backup  1 file(s)",
 		"",
 	}, "\n")
 	if out != want {
 		t.Errorf("restore listing = %q, want exactly %q", out, want)
+	}
+}
+
+// Two snapshots taken in the same second share their stamp and differ only by the
+// random suffix MkdirTemp appends, so the name does not say which is newer. The
+// newest one still has to survive: it is the restore point a user reaches for.
+func TestPruneKeepsTheNewerSnapshotWhenTwoShareASecond(t *testing.T) {
+	_, _ = sandbox(t)
+	root := backupRoot()
+
+	stamp := snapshotName(0)[:len("20060102-150405")]
+	older := stamp + "-9999999999"
+	newer := stamp + "-1111111111"
+
+	seedNamedSnapshot(t, older, 1)
+	seedNamedSnapshot(t, newer, 1)
+
+	// The suffix makes the older snapshot sort last by name; its modification time
+	// says what really happened.
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, older), past, past); err != nil {
+		t.Fatalf("dating the older snapshot: %v", err)
+	}
+
+	if err := pruneSnapshots(io.Discard, root, 1, false); err != nil {
+		t.Fatalf("pruneSnapshots() returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, newer)); err != nil {
+		t.Errorf("the newer snapshot is gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, older)); !os.IsNotExist(err) {
+		t.Errorf("the older snapshot survived, want it pruned")
 	}
 }

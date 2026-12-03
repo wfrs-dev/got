@@ -57,14 +57,24 @@ Decisions taken while implementing, recorded because they are visible:
   the newest is kept whatever N says, and N ≤ 0 asks for the same thing.
 - `restore <name>` name validation was left alone; only the listing gained the shared rule.
   Refusing a foreign directory name there is a separate behaviour change.
-- Snapshots created in the same second cannot be ordered beyond the random suffix the name
-  carries, so the newest stamp wins and removals go in name order — the strongest ordering
-  the existing format allows without changing it.
+- ~~Snapshots created in the same second cannot be ordered beyond the random suffix the
+  name carries, so the newest stamp wins and removals go in name order.~~ **Wrong, and the
+  review caught it.** Two runs inside one second share the stamp and differ only by that
+  random suffix, so name order can delete the snapshot a user just took. Age now comes from
+  the stamp, a same-stamp group is ordered by modification time, and the name only breaks a
+  remaining tie. The tests seed explicit dates, because a loop of snapshots all lands in
+  the same second.
 
 ## Log
 
 L1 (2026-12-03, user): chose the retention policy for `got`: an explicit `got prune --keep N`
 with `--dry-run`, default 10, never automatic, never deleting the most recent snapshot.
+
+L3 (2026-12-03, native review `review-957b27ff2876c35b`, four CRITICAL): two real findings.
+The ordering one is the paragraph above: name order is not age order inside a second, and
+the command could remove the newest restore point. The other was that `restore`'s listing
+started filtering by snapshot name, hiding foreign directories the baseline listed; the
+listing is back to what it was, and only pruning applies the name rule before deleting.
 
 L2 (2026-12-03, evidence): `restore.go`'s `listSnapshots` reads the backups root and treats
 every directory as a snapshot; `backup.go`'s `newSnapshotRoot` creates the names. This slice

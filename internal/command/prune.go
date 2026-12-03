@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/integrii/flaggy"
 	"github.com/wfrs-dev/got/internal/fs"
@@ -93,55 +94,82 @@ func pruneSnapshots(w io.Writer, root string, keep int, dryRun bool) error {
 		return fmt.Errorf("can't read the backup directory `%s`: %w", root, err)
 	}
 
-	names := make([]string, 0, len(entries))
+	type snapshot struct {
+		name  string
+		stamp time.Time
+		taken time.Time
+	}
+
+	snapshots := make([]snapshot, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || !isSnapshotName(entry.Name()) {
 			fmt.Fprintf(w, "ignored %s (not a snapshot)\n", entry.Name())
 			continue
 		}
 
-		names = append(names, entry.Name())
+		// The stamp in the name carries the age, to the second. Two snapshots taken
+		// in the same second share it and differ only by the random suffix, so the
+		// modification time is what tells those apart; the name breaks a remaining
+		// tie so a run is deterministic.
+		stamp, err := time.Parse(snapshotStampLayout, entry.Name()[:len(snapshotStampLayout)])
+		if err != nil {
+			return fmt.Errorf("can't read the stamp of the snapshot `%s`: %w", entry.Name(), err)
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("can't inspect the snapshot `%s`: %w", entry.Name(), err)
+		}
+
+		snapshots = append(snapshots, snapshot{name: entry.Name(), stamp: stamp, taken: info.ModTime()})
 	}
 
-	if len(names) == 0 {
+	if len(snapshots) == 0 {
 		fmt.Fprintln(w, "nothing to prune: no snapshots yet")
 		return nil
 	}
 
-	// A name carries the moment its snapshot was taken, so sorting the names puts
-	// them in age order and the newest snapshot is the last one.
-	sort.Strings(names)
+	sort.Slice(snapshots, func(i, j int) bool {
+		if !snapshots[i].stamp.Equal(snapshots[j].stamp) {
+			return snapshots[i].stamp.Before(snapshots[j].stamp)
+		}
+		if !snapshots[i].taken.Equal(snapshots[j].taken) {
+			return snapshots[i].taken.Before(snapshots[j].taken)
+		}
 
-	if len(names) <= keep {
-		fmt.Fprintf(w, "nothing to prune: %d snapshot(s), all kept\n", len(names))
+		return snapshots[i].name < snapshots[j].name
+	})
+
+	if len(snapshots) <= keep {
+		fmt.Fprintf(w, "nothing to prune: %d snapshot(s), all kept\n", len(snapshots))
 		return nil
 	}
 
-	removed := names[:len(names)-keep]
+	removed := snapshots[:len(snapshots)-keep]
 
-	for _, name := range removed {
-		files, err := snapshotFiles(filepath.Join(root, name))
+	for _, snapshot := range removed {
+		files, err := snapshotFiles(filepath.Join(root, snapshot.name))
 		if err != nil {
 			return err
 		}
 
 		if dryRun {
-			fmt.Fprintf(w, "would remove %s (%d file(s))\n", name, len(files))
+			fmt.Fprintf(w, "would remove %s (%d file(s))\n", snapshot.name, len(files))
 			continue
 		}
 
-		if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
-			return fmt.Errorf("can't remove the snapshot `%s`: %w", name, err)
+		if err := os.RemoveAll(filepath.Join(root, snapshot.name)); err != nil {
+			return fmt.Errorf("can't remove the snapshot `%s`: %w", snapshot.name, err)
 		}
 
-		fmt.Fprintf(w, "removed %s (%d file(s))\n", name, len(files))
+		fmt.Fprintf(w, "removed %s (%d file(s))\n", snapshot.name, len(files))
 	}
 
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"
 	}
-	fmt.Fprintf(w, "%s %d snapshot(s), %d kept\n", verb, len(removed), len(names)-len(removed))
+	fmt.Fprintf(w, "%s %d snapshot(s), %d kept\n", verb, len(removed), len(snapshots)-len(removed))
 
 	return nil
 }
