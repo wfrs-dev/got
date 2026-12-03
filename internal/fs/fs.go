@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -32,43 +33,88 @@ func Touch(name string) error {
 	return os.Chtimes(name, now, now)
 }
 
-func UserHomeDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	if home != "" {
-		return home
+// homeVariable is the environment variable each platform reads the home
+// directory from, which is what a failure to resolve it has to name.
+func homeVariable() string {
+	if runtime.GOOS == "windows" {
+		return "USERPROFILE"
 	}
 
-	return os.Getenv("HOME")
+	return "HOME"
 }
 
-func UserAppDir() string {
-	var baseDir string
+// UserHomeDir answers with the home directory the environment names. It only
+// reads the environment: resolving a path never writes to disk, so a command that
+// needs a directory creates it with EnsureStore.
+func UserHomeDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("can't resolve the home directory from `%s`: %w", homeVariable(), err)
+	}
+	if home != "" {
+		return home, nil
+	}
+	if home = os.Getenv("HOME"); home != "" {
+		return home, nil
+	}
+
+	return "", fmt.Errorf("can't resolve the home directory: `%s` is not set", homeVariable())
+}
+
+// appBaseDir is the platform's own data root, the directory the store lives
+// under. A platform whose variables are all missing is reported by name, because
+// that is the only thing the user can set.
+func appBaseDir() (string, error) {
 	switch runtime.GOOS {
 	case "windows":
-		baseDir = os.Getenv("LOCALAPPDATA")
-	case "darwin":
-		baseDir = filepath.Join(os.Getenv("HOME"), "Library", "Application Support")
-	default:
-		baseDir = os.Getenv("XDG_DATA_HOME")
-		if baseDir == "" {
-			baseDir = filepath.Join(os.Getenv("HOME"), ".local", "share")
+		if base := os.Getenv("LOCALAPPDATA"); base != "" {
+			return base, nil
 		}
+
+		return "", errors.New("can't resolve the app directory: `LOCALAPPDATA` is not set")
+	case "darwin":
+		if home := os.Getenv("HOME"); home != "" {
+			return filepath.Join(home, "Library", "Application Support"), nil
+		}
+
+		return "", errors.New("can't resolve the app directory: `HOME` is not set")
+	default:
+		if base := os.Getenv("XDG_DATA_HOME"); base != "" {
+			return base, nil
+		}
+		if home := os.Getenv("HOME"); home != "" {
+			return filepath.Join(home, ".local", "share"), nil
+		}
+
+		return "", errors.New("can't resolve the app directory: `XDG_DATA_HOME` and `HOME` are not set")
+	}
+}
+
+// UserAppDir answers with the store directory the environment names, and creates
+// nothing: the directory is created by EnsureStore, called by the command that
+// writes to it.
+func UserAppDir() (string, error) {
+	base, err := appBaseDir()
+	if err != nil {
+		return "", err
 	}
 
-	if baseDir == "" {
-		return ""
-	}
+	return filepath.Join(base, "got"), nil
+}
 
-	dir := filepath.Join(baseDir, "got")
+// EnsureStore creates the store directory when it is missing, with the mode got
+// has always used, so the effect lives in an explicit step instead of a getter.
+func EnsureStore() error {
+	dir, err := UserAppDir()
+	if err != nil {
+		return err
+	}
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return ""
+		return fmt.Errorf("can't create the store directory `%s`: %w", dir, err)
 	}
 
-	return dir
+	return nil
 }
 
 func Exists(path string, checkDir ...bool) (bool, error) {
@@ -195,8 +241,8 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 // PrettyPath shortens a path inside the home directory to a "~/" form so a
 // progress line stays readable, and leaves any other path untouched.
 func PrettyPath(path string) string {
-	home := UserHomeDir()
-	if home == "" {
+	home, err := UserHomeDir()
+	if err != nil || home == "" {
 		return path
 	}
 

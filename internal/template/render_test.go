@@ -28,9 +28,9 @@ func sandbox(t *testing.T) (home, appDir string) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 
-	appDir = fs.UserAppDir()
-	if appDir == "" {
-		t.Fatal("sandbox app directory could not be resolved")
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		t.Fatalf("resolving the sandbox app directory: %v", err)
 	}
 
 	return home, appDir

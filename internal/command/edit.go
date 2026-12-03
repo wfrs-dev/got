@@ -31,9 +31,9 @@ func (c *EditCommand) Setup() *flaggy.Subcommand {
 }
 
 func (c EditCommand) Execute() error {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return fmt.Errorf("can't find User app dir: AppDir is empty")
+	appDir, err := storeDir()
+	if err != nil {
+		return err
 	}
 
 	path, err := selectFile(appDir)

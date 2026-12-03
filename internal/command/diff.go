@@ -51,6 +51,7 @@ func (c DiffCommand) Execute() error {
 
 	if c.git {
 		fmt.Println("\n--- git diff in the repository ---")
+		// The store the report already resolved, so it is looked up once.
 		return gitDiff(store, os.Stdout)
 	}
 

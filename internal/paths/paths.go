@@ -59,9 +59,9 @@ func Clean(input string) (string, error) {
 		return "", ErrEmpty
 	}
 
-	home := fs.UserHomeDir()
-	if home == "" {
-		return "", errors.New("home directory not found")
+	home, err := fs.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
 
 	switch {
@@ -137,9 +137,9 @@ func ResolveRepo(rel string) (string, error) {
 		return "", err
 	}
 
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return "", errors.New("app directory not found")
+	appDir, err := fs.UserAppDir()
+	if err != nil {
+		return "", err
 	}
 
 	repoPath := filepath.Join(appDir, rel)
@@ -158,9 +158,9 @@ func ResolveHome(rel string) (string, error) {
 		return "", err
 	}
 
-	home := fs.UserHomeDir()
-	if home == "" {
-		return "", errors.New("home directory not found")
+	home, err := fs.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
 
 	homePath := filepath.Join(home, rel)
@@ -190,8 +190,8 @@ func normalizeRelative(rel string) (string, error) {
 // repository's own `.git` entry or lives inside it. A `.git` directory nested
 // deeper in the tree mirrors a home file and is not repository metadata.
 func IsRepoMetadata(repoPath string) bool {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
+	appDir, err := fs.UserAppDir()
+	if err != nil {
 		return false
 	}
 

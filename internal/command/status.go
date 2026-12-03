@@ -1,11 +1,9 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 // StatusCommand reports what apply would do, without doing it.
@@ -61,9 +59,9 @@ func (c StatusCommand) Execute() error {
 // the repository asks the one the plan came from, instead of resolving it a
 // second time and hoping the answer is the same.
 func buildReport() (Plan, string, error) {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return nil, "", errors.New("app directory not found")
+	appDir, err := storeDir()
+	if err != nil {
+		return nil, "", err
 	}
 
 	plan, err := BuildStorePlan(appDir)

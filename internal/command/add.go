@@ -24,7 +24,7 @@ func (c *AddCommand) Setup() *flaggy.Subcommand {
 		"path",
 		1,
 		true,
-		fmt.Sprintf("path to file/directory to add, relative to `%s`", fs.UserHomeDir()),
+		fmt.Sprintf("path to file/directory to add, relative to `%s`", homeForHelp()),
 	)
 
 	return c.Subcommand
@@ -35,6 +35,12 @@ func (c AddCommand) IsUsed() bool {
 }
 
 func (c AddCommand) Execute() error {
+	// The store is created before the first entry lands in it, which is what the
+	// getter used to do as a side effect of being asked for the path.
+	if _, err := storeDir(); err != nil {
+		return err
+	}
+
 	// The repository mirrors the home directory, so the source side of the
 	// resolution is the file this command creates. Only that side is resolved:
 	// add never touches the home directory, so a home layout whose parents

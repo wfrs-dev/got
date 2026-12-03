@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/integrii/flaggy"
-	"github.com/wfrs-dev/got/internal/fs"
 )
 
 type ApplyCommand struct {
@@ -18,7 +17,7 @@ func (c *ApplyCommand) Setup() *flaggy.Subcommand {
 	c.Subcommand = flaggy.NewSubcommand("apply")
 	c.Description = fmt.Sprintf(
 		"Generate the dotfiles repository files in the `%s` directory",
-		fs.UserHomeDir(),
+		homeForHelp(),
 	)
 
 	c.Bool(&c.dryRun, "n", "dry-run", "Print the files that would be written without touching the home directory")
@@ -31,9 +30,9 @@ func (c ApplyCommand) IsUsed() bool {
 }
 
 func (c ApplyCommand) Execute() error {
-	appDir := fs.UserAppDir()
-	if appDir == "" {
-		return errors.New("app directory not found")
+	appDir, err := storeDir()
+	if err != nil {
+		return err
 	}
 
 	// The plan resolves and renders everything before the first write, so a

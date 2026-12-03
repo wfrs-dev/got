@@ -626,8 +626,8 @@ func (e Entry) destination() (string, error) {
 // yet, so it cannot be resolved; a `..` escape spelled out in a link is what it
 // has to catch.
 func staysInsideHome(path string) bool {
-	home := fs.UserHomeDir()
-	if home == "" {
+	home, err := fs.UserHomeDir()
+	if err != nil || home == "" {
 		return false
 	}
 
