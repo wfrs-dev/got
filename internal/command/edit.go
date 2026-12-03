@@ -41,8 +41,18 @@ func (c EditCommand) Execute() error {
 		return err
 	}
 
-	return fs.Editor(path)
+	return openSelection(path, fs.Editor)
+}
 
+// openSelection opens the selected store file. A cancelled selection is not a
+// failure and must not reach the editor: the editor would start on an empty path.
+// The opener is a parameter so the decision can be exercised without a terminal.
+func openSelection(path string, open func(string) error) error {
+	if path == "" {
+		return nil
+	}
+
+	return open(path)
 }
 
 func (c EditCommand) IsUsed() bool {
@@ -72,7 +82,7 @@ func selectFile(rootDir string) (string, error) {
 	}
 
 	if len(files) == 0 {
-		return "", nil
+		return "", fmt.Errorf("the store at `%s` has no files to edit", rootDir)
 	}
 
 	idx, err := fuzzyfinder.Find(
@@ -104,10 +114,17 @@ func buildPreview(path string, width, height int) string {
 	}
 	defer f.Close()
 
-	buf := make([]byte, maxPreviewBytes)
+	// Read one byte past the sample: only a full buffer proves the file holds
+	// more than the preview can show, so the marker never claims a cut that
+	// did not happen.
+	buf := make([]byte, maxPreviewBytes+1)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return fmt.Sprintf("can't read file:\n%v", err)
+	}
+	truncated := err == nil
+	if truncated {
+		n = maxPreviewBytes // the probe byte only says "there is more", it is not shown
 	}
 	sample := buf[:n]
 
@@ -117,7 +134,7 @@ func buildPreview(path string, width, height int) string {
 	}
 
 	content := string(sample)
-	if errors.Is(err, nil) {
+	if truncated {
 		content += "\n\n... [Truncated file for preview] ..."
 	}
 

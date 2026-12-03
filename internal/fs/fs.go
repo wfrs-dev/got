@@ -86,19 +86,25 @@ func Exists(path string, checkDir ...bool) (bool, error) {
 	return false, err
 }
 
-func Editor(path string) error {
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		editor = os.Getenv("VISUAL")
+// EditorName is the editor a path is opened with: EDITOR, then VISUAL, then the
+// platform's default. It is separate from Editor so the choice can be observed
+// without starting a process.
+func EditorName() string {
+	if editor := os.Getenv("EDITOR"); editor != "" {
+		return editor
+	}
+	if editor := os.Getenv("VISUAL"); editor != "" {
+		return editor
+	}
+	if runtime.GOOS == "windows" {
+		return "notepad"
 	}
 
-	if editor == "" {
-		if runtime.GOOS == "windows" {
-			editor = "notepad"
-		} else {
-			editor = "vi"
-		}
-	}
+	return "vi"
+}
+
+func Editor(path string) error {
+	editor := EditorName()
 
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -197,6 +203,9 @@ func PrettyPath(path string) string {
 	rel, err := filepath.Rel(home, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return path
+	}
+	if rel == "." {
+		return "~"
 	}
 
 	return "~/" + filepath.ToSlash(rel)

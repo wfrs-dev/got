@@ -217,8 +217,8 @@ func TestApplyLeavesAnIdenticalFileUntouched(t *testing.T) {
 // compared it must be overwritten, otherwise a write-only file could never be
 // updated.
 func TestApplyUpdatesAWriteOnlyDestination(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores file permissions, so nothing is write-only")
+	if permissionBitsAreIgnored(t) {
+		t.Skip("permission bits are ignored here, so nothing is write-only")
 	}
 
 	home, appDir := sandbox(t)
@@ -843,8 +843,8 @@ func TestApplyBacksUpTheSymlinkTargetItOverwrites(t *testing.T) {
 // The backup is the safety net for the whole run, so a snapshot that cannot be
 // started stops the run before the first overwrite reaches the home directory.
 func TestApplyWritesNothingWhenTheSnapshotFails(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions, so the snapshot cannot be made to fail")
+	if permissionBitsAreIgnored(t) {
+		t.Skip("permission bits are ignored here, so the snapshot cannot be made to fail")
 	}
 
 	home, appDir := sandbox(t)
