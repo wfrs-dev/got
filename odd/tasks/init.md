@@ -50,6 +50,9 @@ S10. `README.md` documents the command in the commands table and in the quick
 path, and the "A new machine is one `git clone` and one `got apply` away"
 sentence now names `got init --remote <url>` as the way to get the store.
 
+S11. The repository URL reaches `git clone` after a `--` separator, so a value
+that begins with `-` stays a URL instead of being read as a git option.
+
 ## Out of scope
 
 - Applying the clone into `$HOME`: `init` only prepares the store, `apply`
@@ -137,3 +140,12 @@ the `provider_targeted_validator` slot rejected its own freshly issued binding o
 the first submission with `collectBinding is missing or stale for current STATUS`.
 The same slot failed the same way on `review-d8ca728720eb92db` after a successful
 forecast, so this is a defect of that slot rather than of the candidate.
+
+L10 (2026-12-03, the user's decision: "ejecuta el 3 y despues el 1"): the
+non-blocking `R1-002` is fixed in `e689aa9` before publishing. `git clone` now
+receives the URL after `--`, so a dash-leading value cannot become an option;
+`cloneArguments` is a separate function precisely so that separator has its own
+test. `R1-001` (a URL with credentials printed in the messages), `R1-003` (the
+`RemoveAll` window), `R3-002` (`.git` as a file) and `R4-002` (a failed `git init`
+leaves a partial `.git`) stay as follow-ups. `review-56be56f82e60e7ce` was then
+abandoned and this slice published without a native receipt.
